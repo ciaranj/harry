@@ -129,7 +129,15 @@ export class ConfigStore {
       if (!this.fileIO.existsSync(filePath)) return null;
       const raw = this.fileIO.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw) as RawConfig;
-      if (parsed.version === undefined || !parsed.updatedAt) return null;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        console.error(`[config] not a JSON object — ignoring ${filePath}`);
+        return null;
+      }
+      // Legacy configs predate the version field. Treat them as version 0 so
+      // the migration chain can bring them forward, rather than silently
+      // dropping the user's settings as "invalid".
+      if (typeof parsed.version !== 'number') parsed.version = 0;
+      if (!parsed.updatedAt) parsed.updatedAt = new Date().toISOString();
       return parsed;
     } catch (err) {
       console.error(`[config] failed to load ${filePath}: ${String(err)}`);
@@ -137,12 +145,23 @@ export class ConfigStore {
     }
   }
 
+  /**
+   * Runs the migration chain over a raw config. Migrations must be listed in
+   * ascending fromVersion order. A migration applies only when the config's
+   * version is within [fromVersion, toVersion): configs already at or above
+   * toVersion (including files written by a newer harry) are skipped, and
+   * configs older than fromVersion wait for an earlier migration. The
+   * framework owns the `version` field — it is stamped to toVersion after
+   * each migration, so a migrate() that forgets to bump it cannot break the
+   * chain.
+   */
   private _migrate(raw: RawConfig): RawConfig {
     let current = raw;
     for (const migration of this.migrations) {
       const fromVer = typeof current.version === 'number' ? current.version : 0;
-      if (fromVer < migration.fromVersion) continue;
+      if (fromVer < migration.fromVersion || fromVer >= migration.toVersion) continue;
       current = migration.migrate(current) as RawConfig;
+      current = { ...current, version: migration.toVersion };
     }
     return current;
   }

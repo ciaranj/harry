@@ -186,6 +186,87 @@ describe('ConfigStore', () => {
     const projectCfg = store.get('project') as Record<string, unknown>;
     expect(projectCfg.migrated).toBeUndefined();
   });
+
+  // -----------------------------------------------------------------
+  // Migration correctness — regression tests for the _migrate chain
+  // and _loadOne legacy handling.
+  // -----------------------------------------------------------------
+
+  it('should not run migrations against a config newer than the chain', () => {
+    // A config written by a newer harry (v2) must not be re-migrated: the
+    // old guard only skipped configs OLDER than fromVersion, so a v2 file
+    // got every migration in the chain applied to it again.
+    setFile(io, projectPath, { version: 2, updatedAt: 'now', data: 'future' });
+
+    const store = new ConfigStore({
+      resolver: resolver(), fileIO: io,
+      targetVersion: 2,
+      migrations: [
+        { fromVersion: 0, toVersion: 1, migrate: (raw) => ({ ...raw as Record<string, unknown>, migratedOnce: true }) },
+        { fromVersion: 1, toVersion: 2, migrate: (raw) => ({ ...raw as Record<string, unknown>, migratedTwice: true }) },
+      ],
+    });
+
+    store.load();
+    const cfg = store.get('project') as Record<string, unknown>;
+    expect(cfg.migratedOnce).toBeUndefined();
+    expect(cfg.migratedTwice).toBeUndefined();
+    expect(cfg.version).toBe(2);
+    expect(cfg.data).toBe('future');
+  });
+
+  it('should apply the full migration chain even when migrate() does not bump the version', () => {
+    // The framework owns the version field: a migrate() that forgets to set
+    // version must not break the chain. Previously only the first migration
+    // applied, leaving the config half-migrated at version 0.
+    setFile(io, globalPath, { version: 0, updatedAt: 'now', key: 'v0' });
+
+    const store = new ConfigStore({
+      resolver: resolver(), fileIO: io,
+      targetVersion: 2,
+      migrations: [
+        { fromVersion: 0, toVersion: 1, migrate: (raw) => ({ ...raw as Record<string, unknown>, migratedOnce: true }) },
+        { fromVersion: 1, toVersion: 2, migrate: (raw) => ({ ...raw as Record<string, unknown>, migratedTwice: true }) },
+      ],
+    });
+
+    store.load();
+    const cfg = store.get('global') as Record<string, unknown>;
+    expect(cfg.migratedOnce).toBe(true);
+    expect(cfg.migratedTwice).toBe(true);
+    expect(cfg.version).toBe(2);
+  });
+
+  it('should load and migrate a legacy config that has no version field', () => {
+    // Legacy configs predate the version field. They were silently dropped
+    // (treated as invalid) and the user's settings lost; instead they must
+    // enter the chain at version 0.
+    io.getStore().set(globalPath, JSON.stringify({ globalKey: 'legacy' }));
+
+    const store = new ConfigStore({
+      resolver: resolver(), fileIO: io,
+      targetVersion: 1,
+      migrations: [
+        { fromVersion: 0, toVersion: 1, migrate: (raw) => ({ ...raw as Record<string, unknown>, migrated: true }) },
+      ],
+    });
+
+    store.load();
+    const cfg = store.get('global') as Record<string, unknown>;
+    expect(cfg.globalKey).toBe('legacy');
+    expect(cfg.migrated).toBe(true);
+    expect(cfg.version).toBe(1);
+  });
+
+  it('should stamp updatedAt on a loaded config that lacks it', () => {
+    io.getStore().set(projectPath, JSON.stringify({ version: 1, data: 'no-timestamp' }));
+
+    const store = new ConfigStore({ resolver: resolver(), fileIO: io });
+    store.load();
+    const cfg = store.get('project') as Record<string, unknown>;
+    expect(cfg.data).toBe('no-timestamp');
+    expect(cfg.updatedAt).toEqual(expect.any(String));
+  });
 });
 
 // ===================================================================
