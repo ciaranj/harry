@@ -580,6 +580,7 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
                 store,
                 compactionStrategy,
                 sessionLogger,
+                guardrails,
                 signal: abortControllerRef.current.signal,
             });
         } catch (e) {
@@ -620,6 +621,7 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
                     store,
                     compactionStrategy,
                     sessionLogger,
+                    guardrails,
                     signal: abortControllerRef.current.signal,
                     options: { maxLoops: activeJob.maxLoops, systemPrompt: activeJob.systemPrompt },
                 });

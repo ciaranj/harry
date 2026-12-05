@@ -34,6 +34,7 @@ export const getFileTree: Tool<GetFileTreeArgs, FileTreeResult> = {
     },
     required: ["path"]
   } as const,
+  permissionTargets: ({ path: p }: GetFileTreeArgs) => [p],
   execute: async (args: GetFileTreeArgs, _ctx?: ToolCallContext): Promise<FileTreeResult> => {
     const { path: dirPath, max_depth = 3, ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] } = args;
     try {

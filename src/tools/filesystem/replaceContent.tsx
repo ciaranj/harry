@@ -34,6 +34,7 @@ export const replaceContent: Tool<ReplaceContentArgs, ReplaceResult> = {
     },
     required: ["path", "search_string", "replacement_string"]
   } as const,
+  permissionTargets: ({ path: p }: ReplaceContentArgs) => [p],
   execute: async ({ path: p, search_string, replacement_string, replace_all = false, use_regex = false }: ReplaceContentArgs, _ctx?: ToolCallContext): Promise<ReplaceResult> => {
     // Validate required fields before attempting any file I/O.
     const missing: string[] = [];

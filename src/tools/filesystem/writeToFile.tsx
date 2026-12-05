@@ -36,6 +36,7 @@ export const writeToFile: Tool<WriteToFileArgs, WriteToFileResult> = {
     },
     required: ["path", "content"]
   } as const,
+  permissionTargets: ({ path: p }: WriteToFileArgs) => [p],
   execute: async ({ path: p, content, mode = 'overwrite' }: WriteToFileArgs, _ctx?: ToolCallContext): Promise<WriteToFileResult> => {
     // Canonicalize the path so symlinks are resolved and we can validate
     // the file lives inside the working directory.

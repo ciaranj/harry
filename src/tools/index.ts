@@ -1,4 +1,5 @@
 export type { Tool, ToolCallContext, ToolCtx } from './types.js';
+import type { Tool } from './types.js';
 export { toolToOpenAITool, toolsToOpenAITools } from './types.js';
 
 import { readFiles } from './filesystem/readFiles.js';
@@ -27,6 +28,6 @@ export const tools = [
   fetchUrl
 ] as const;
 
-export const toolsByName = Object.fromEntries(tools.map(t => [t.name, t])) as Record<string, typeof tools[number]>;
+export const toolsByName = Object.fromEntries(tools.map(t => [t.name, t])) as Record<string, Tool<any, any>>;
 
 export { readFiles, writeToFile, replaceContent, getFileTree, getGitDiff, runPython, retrieveToolOutput, findFile, searchInFiles, searchWeb, fetchUrl };

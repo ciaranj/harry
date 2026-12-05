@@ -27,6 +27,7 @@ export const findFile: Tool<FindFileArgs, FindFileResult> = {
     },
     required: ["pattern"]
   } as const,
+  permissionTargets: ({ path: p }: FindFileArgs) => (p ? [p] : []),
   execute: async ({ pattern, path: startPath = '.', ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: FindFileArgs, _ctx?: ToolCallContext): Promise<FindFileResult> => {
     try {
       const fs = await import('node:fs/promises');

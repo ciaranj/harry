@@ -1023,3 +1023,26 @@ describe('sleep / noopSleep', () => {
         expect(Date.now() - start).toBeLessThan(100);
     });
 });
+describe('makeCallToLLM — guardrails plumbing', () => {
+    it('passes deps.guardrails through to the tool dispatcher ctx', async () => {
+        const guardrails = makeGuardrails();
+        const dispatchMock = vi.fn().mockResolvedValue('ok');
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(mockStreamResponse([mockToolCallSse('tc1', 'get_git_diff', '{}'), '[DONE]']))
+            .mockResolvedValueOnce(mockStreamResponse([mockSseChunk('done'), '[DONE]']));
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            toolDispatcher: { dispatchTool: dispatchMock },
+            message: 'go',
+            guardrails,
+            options: { maxLoops: 3, maxRetries: 0 },
+        });
+
+        await makeCallToLLM(deps);
+
+        expect(dispatchMock).toHaveBeenCalled();
+        const ctx = dispatchMock.mock.calls[0][2];
+        expect(ctx?.guardrails).toBe(guardrails);
+    });
+});

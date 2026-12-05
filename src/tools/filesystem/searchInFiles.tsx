@@ -115,6 +115,7 @@ export const searchInFiles: Tool<SearchInFilesArgs, SearchInFilesResult> = {
     },
     required: ["pattern"]
   } as const,
+  permissionTargets: ({ path: p }: SearchInFilesArgs) => (p ? [p] : []),
   execute: async ({ pattern, path: searchPath = '.', literal = false, ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: SearchInFilesArgs, _ctx?: ToolCallContext): Promise<SearchInFilesResult> => {
     try {
       const excludeArgs = ignore_patterns.flatMap(dir => ['--exclude-dir', dir]);

@@ -52,6 +52,7 @@ export const readFiles: Tool<ReadFilesArgs, FileReadResult[]> = {
     },
     required: ["paths"]
   } as const,
+  permissionTargets: ({ paths }: ReadFilesArgs) => paths.map((p) => p.path),
   execute: async ({ paths }: ReadFilesArgs, _ctx?: ToolCallContext): Promise<FileReadResult[]> => {
     if (paths.length === 0) return [];
 

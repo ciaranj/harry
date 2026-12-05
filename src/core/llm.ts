@@ -64,6 +64,15 @@ export async function dispatchTool(
     const { toolsByName, toolsToOpenAITools } = await import('../tools/index.js');
     const tool = toolsByName[name];
     if (tool) {
+        // Guardrail gate: deny the call if any caller-supplied path is denied.
+        // Tools without permissionTargets (no caller-supplied paths) are unaffected.
+        if (ctx?.guardrails && tool.permissionTargets) {
+            for (const target of tool.permissionTargets(args)) {
+                if (ctx.guardrails.checkPermission(target) === 'deny') {
+                    return `Error: Permission denied — "${target}" is outside an allowed directory for this session (tool: ${name}).`;
+                }
+            }
+        }
         const result = await tool.execute(args as never, ctx);
         return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
     }
@@ -340,6 +349,8 @@ export interface MakeCallToLLMDeps {
     sessionLogger: Logger;
     /** Optional abort signal. */
     signal?: AbortSignal;
+    /** Guardrails checked before each tool execution. */
+    guardrails?: GuardrailConfigManager;
     /** Retry and loop options. */
     options?: MakeCallToLLMOptions;
 }
@@ -502,14 +513,15 @@ async function executeToolCalls(
     toolDispatcher: ToolDispatcher,
     signal: AbortSignal | undefined,
     logger: Logger,
-    startTime: bigint
+    startTime: bigint,
+    guardrails?: GuardrailConfigManager
 ): Promise<void> {
     store.updateMessages(msgs => updateLastAssistantMessage(msgs, last => setToolCalls(last, toolCalls)));
 
     for (const tc of toolCalls) {
         try {
             const args = JSON.parse(tc.function.arguments || '{}');
-            const result = await toolDispatcher.dispatchTool(tc.function.name || '', args, { sessionStore: store, abortSignal: signal });
+            const result = await toolDispatcher.dispatchTool(tc.function.name || '', args, { sessionStore: store, abortSignal: signal, guardrails });
             logger.debug({ tool: tc.function.name, tool_call_id: tc.id }, `Tool executed in ${Number(process.hrtime.bigint() - startTime) / 1e6}ms`);
             store.updateMessages(msgs => [...msgs, createMessage({ role: 'tool', tool_call_id: tc.id, content: String(result) })]);
         } catch (err) {
@@ -558,7 +570,7 @@ export async function makeCallToLLM(deps: MakeCallToLLMDeps): Promise<void> {
     const {
         client, config, message, tools, setStats, store,
         compactionStrategy, toolDispatcher, sessionLogger,
-        signal, options
+        signal, guardrails, options
     } = deps;
 
     const maxLoops = options?.maxLoops ?? 100;
@@ -605,7 +617,7 @@ export async function makeCallToLLM(deps: MakeCallToLLMDeps): Promise<void> {
         if (didToolCall) {
             stats.status = 'tool_running';
             setStats({ ...stats });
-            await executeToolCalls(toolCalls, store, toolDispatcher, signal, sessionLogger, startTime);
+            await executeToolCalls(toolCalls, store, toolDispatcher, signal, sessionLogger, startTime, guardrails);
         }
 
         await persistAndCompact(store, compactionStrategy, sessionLogger);

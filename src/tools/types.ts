@@ -15,6 +15,9 @@ export interface Tool<TArgs, TResult> {
   description: string;
   schema: object;
   execute: (args: TArgs, ctx?: ToolCallContext) => Promise<TResult>;
+  /** Paths this tool will read or write, for guardrail checks before execution.
+   *  Tools that touch no caller-supplied paths may omit this. */
+  permissionTargets?: (args: TArgs) => string[];
   renderCall?: (args: TArgs) => React.ReactNode;
   renderResult?: (result: TResult) => React.ReactNode;
   renderCallText?: (args: TArgs) => string;
