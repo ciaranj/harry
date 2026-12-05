@@ -948,6 +948,40 @@ describe('makeCallToLLM — deps-based integration', () => {
         // The last setStats before the final idle status reflects the generating phase
         expect(setStats.mock.calls.at(-2)[0].status).toBe('generating');
     });
+
+    it('reports live TPS during the thinking phase', async () => {
+        // Regression: the reasoning branch hard-coded tps to 0, so the status
+        // bar showed 0.0 TPS for the entire reasoning phase of models that
+        // emit reasoning_content.
+        const reasoningChunk = `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning_content: 'hmm' } }]
+        })}\n\n`;
+
+        fetchMock.mockResolvedValueOnce(mockStreamResponse([reasoningChunk, '[DONE]']));
+
+        const store = makeStore([]);
+        const setStats = vi.fn();
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            message: 'test',
+            setStats,
+            store,
+            compactionStrategy: new NoOpCompactionStrategy(),
+            options: { maxLoops: 2 },
+        });
+
+        await makeCallToLLM(deps);
+
+        // setStats is React-style: some calls pass the value, others an updater fn.
+        const resolve = (arg: any) => (typeof arg === 'function' ? arg() : arg);
+        const thinkingStats = setStats.mock.calls.map(c => resolve(c[0])).find(s => s.status === 'thinking');
+        expect(thinkingStats).toBeDefined();
+        expect(thinkingStats.tokens).toBe(1);
+        // Elapsed time since the call started is always > 0 for a streamed token,
+        // so a healthy tps is a positive number — not the hard-coded zero.
+        expect(thinkingStats.tps).toBeGreaterThan(0);
+    });
 });
 
 // ===================================================================

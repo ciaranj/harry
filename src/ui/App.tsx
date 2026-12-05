@@ -288,6 +288,18 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
     const [input, setInput] = useState('');
     const [isProcessing, setIsProcessing] = useState(false);
     const [stats, setStats] = useState<Stats>({ tokens: 0, tps: 0, status: 'idle', contextSize: store.getSnapshot().stats?.contextSize ?? 0, cachedContextSize: 0 });
+    // Elapsed seconds while a round is in 'sending' — prefill on a large
+    // context can take tens of seconds on a local model, and with no token
+    // traffic yet the status bar alone would look frozen. Resets on every
+    // transition into 'sending' (each LLM round in the tool loop).
+    const [sendingElapsed, setSendingElapsed] = useState(0);
+    useEffect(() => {
+        if (stats.status !== 'sending') return;
+        const startedAt = Date.now();
+        setSendingElapsed(0);
+        const timer = setInterval(() => setSendingElapsed(Math.round((Date.now() - startedAt) / 1000)), 1000);
+        return () => clearInterval(timer);
+    }, [stats.status]);
     const [notification, setNotification] = useState<string | null>(null);
     const { exit } = useApp();
     const [tools] = useState(defaultTools);
@@ -769,7 +781,7 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
                 <Box paddingX={1}>
                     <Text color={theme.muted}>
                         harry <Text color={theme.accent}>v{VERSION}</Text> |
-                        Status: <Text color={theme.accent}>{stats.status.toUpperCase()}</Text> |
+                        Status: <Text color={theme.accent}>{stats.status.toUpperCase()}{stats.status === 'sending' && sendingElapsed > 0 ? ` (${sendingElapsed}s)` : ''}</Text> |
                         Tokens: <Text color={theme.accent}>{stats.tokens}</Text> |
                         TPS: <Text color={theme.accent}>{stats.tps.toFixed(1)}</Text> |
                         Context: <ContextGauge

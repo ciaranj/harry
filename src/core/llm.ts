@@ -447,7 +447,7 @@ async function streamOneTurn(
 
                 if (delta.reasoning_content) {
                     stats.tokens = tokenCount.value;
-                    stats.tps = 0;
+                    stats.tps = tps;
                     stats.status = 'thinking';
                     setStats({ ...stats });
                     store.updateMessages(msgs => updateLastAssistantMessage(msgs, last => appendReasoning(last, delta.reasoning_content!)));
