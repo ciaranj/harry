@@ -150,4 +150,9 @@ vite.config.ts.timestamp-*
 evals/.work/
 evals/results/*
 # ...except the committed baseline, which runs are compared against.
+# (Generate it once with a real LLM run: cp evals/results/latest.json
+#  evals/results/baseline.json — it must not be a stale candidate.)
 !evals/results/baseline.json
+
+# Test-suite scratch directory (recreated by readFiles tests).
+_rf_test_files/
