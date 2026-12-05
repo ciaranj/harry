@@ -168,6 +168,15 @@ async function runAttempt(evalCase: EvalCase, attempt: number): Promise<RunResul
 
     const checks = await runChecks(evalCase, workspace, transcript);
 
+    // A run that didn't complete can never pass, however its checks score:
+    // efficiency ceilings ("used <= N tool calls") and "file untouched"
+    // checks are vacuously true for an agent that hung or crashed before
+    // doing anything. Without this, a dead run can pass a case made up
+    // entirely of such checks.
+    if (error) {
+        checks.push({ name: 'agent run completed', pass: false, detail: error });
+    }
+
     return {
         caseId: evalCase.id,
         attempt,

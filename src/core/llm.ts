@@ -209,6 +209,10 @@ export function createDefaultHttpClient(): HttpClient {
 export interface LLMConfig {
     getLLMUrl(): string;
     getTimeoutMs(): number;
+    /** Max silence on an open SSE stream before it's abandoned (ms). The
+     *  fetch timeout only covers response headers — without this, a server
+     *  that stops mid-generation hangs the agent forever. */
+    getStreamIdleTimeoutMs(): number;
     getModel(): string;
 }
 
@@ -221,6 +225,7 @@ export function createDefaultLLMConfig(): LLMConfig {
             return new URL('/v1/chat/completions', raw).toString();
         },
         getTimeoutMs: () => config.getInt('LLM_TIMEOUT_MS') || 600_000,
+        getStreamIdleTimeoutMs: () => config.getInt('LLM_STREAM_IDLE_TIMEOUT_MS') || 120_000,
         getModel: () => config.getString('MODEL') ?? ''
     };
 }
@@ -363,6 +368,7 @@ async function streamOneTurn(
     client: HttpClient,
     url: string,
     timeoutMs: number,
+    idleTimeoutMs: number,
     signal: AbortSignal | undefined,
     startTime: bigint,
     setStats: React.Dispatch<React.SetStateAction<Stats>>,
@@ -418,7 +424,7 @@ async function streamOneTurn(
         if (!res.body) throw new Error("No response body");
 
         try {
-            for await (const event of parseSseStream(res.body, logger)) {
+            for await (const event of parseSseStream(res.body, logger, idleTimeoutMs)) {
                 if (signal?.aborted) throw new Error("Aborted");
 
                 const choice = event.choices?.[0];
@@ -610,7 +616,7 @@ export async function makeCallToLLM(deps: MakeCallToLLMDeps): Promise<void> {
 
         const startTime = process.hrtime.bigint();
         const { toolCalls, finishReason, stats } = await streamOneTurn(
-            body, client, fetchUrl, timeoutMs, signal, startTime, setStats, store, sessionLogger, retryOpts, sleep
+            body, client, fetchUrl, timeoutMs, config.getStreamIdleTimeoutMs(), signal, startTime, setStats, store, sessionLogger, retryOpts, sleep
         );
 
         const didToolCall = finishReason === 'tool_calls' && toolCalls.length > 0;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseSseStream, SseEvent, MAX_PARTIAL_JSON_BYTES, PARTIAL_JSON_TIMEOUT_MS } from './llm-sse-parser.js';
+import { parseSseStream, SseEvent, MAX_PARTIAL_JSON_BYTES, PARTIAL_JSON_TIMEOUT_MS, raceIdleTimeout } from './llm-sse-parser.js';
 
 // ===================================================================
 // Helpers
@@ -386,5 +386,108 @@ describe('parseSseStream — streaming behavior', () => {
         const result = await collectEvents(stream);
         expect(result).toHaveLength(1);
         expect(result[0].timings?.prompt_n).toBe(42);
+    });
+});
+// ===================================================================
+// raceIdleTimeout — inactivity watchdog for SSE streams
+// ===================================================================
+
+describe('raceIdleTimeout', () => {
+    it('passes values through in order and terminates on done', async () => {
+        async function* source() {
+            yield 1;
+            yield 2;
+            yield 3;
+        }
+        const collected: number[] = [];
+        for await (const v of raceIdleTimeout(source()[Symbol.asyncIterator](), 1000)) {
+            collected.push(v);
+        }
+        expect(collected).toEqual([1, 2, 3]);
+    });
+
+    it('throws when the source goes silent beyond idleTimeoutMs', async () => {
+        async function* stallAfterFirst(): AsyncGenerator<number> {
+            yield 1;
+            await new Promise(() => {}); // never resolves — simulates a stalled socket
+        }
+        const gen = raceIdleTimeout(stallAfterFirst()[Symbol.asyncIterator](), 20);
+        expect((await gen.next()).value).toBe(1);
+        await expect(gen.next()).rejects.toThrow(/idle timeout.*20ms/);
+    });
+
+    it('resets the watchdog on each chunk', async () => {
+        // Gaps of 30ms each; total ~60ms exceeds the 50ms budget only if the
+        // timer is NOT reset between chunks.
+        async function* slowSource(): AsyncGenerator<number> {
+            for (let i = 0; i < 3; i++) {
+                yield i;
+                await new Promise(r => setTimeout(r, 30));
+            }
+        }
+        const collected: number[] = [];
+        for await (const v of raceIdleTimeout(slowSource()[Symbol.asyncIterator](), 50)) {
+            collected.push(v);
+        }
+        expect(collected).toEqual([0, 1, 2]);
+    });
+
+    it('cancels the underlying iterator when it times out', async () => {
+        let returnCalled = false;
+        const inner = (async function* (): AsyncGenerator<number> {
+            yield 1;
+            await new Promise(() => {});
+        })();
+        const iterator: AsyncIterator<number> = {
+            next: () => inner.next(),
+            return: async () => {
+                returnCalled = true;
+                return { done: true, value: undefined };
+            },
+        };
+        const gen = raceIdleTimeout(iterator, 20);
+        await gen.next();
+        await expect(gen.next()).rejects.toThrow(/idle timeout/);
+        expect(returnCalled).toBe(true);
+    });
+
+    it('idleTimeoutMs <= 0 disables the watchdog', async () => {
+        vi.useFakeTimers();
+        try {
+            async function* source(): AsyncGenerator<number> {
+                yield 1;
+                await new Promise(() => {}); // hangs forever — must NOT trigger a watchdog
+            }
+            const gen = raceIdleTimeout(source()[Symbol.asyncIterator](), 0);
+            expect((await gen.next()).value).toBe(1);
+            const pending = gen.next();
+            let settled = false;
+            void pending.then(() => { settled = true; });
+            await vi.advanceTimersByTimeAsync(600_000);
+            expect(settled).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
+
+describe('parseSseStream — idle watchdog integration', () => {
+    it('throws when the stream stops delivering chunks', async () => {
+        // A pull-based stream that enqueues one chunk, then never resolves.
+        let enqueued = false;
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (!enqueued) {
+                    enqueued = true;
+                    controller.enqueue(new TextEncoder().encode('data: {"timings":{"prompt_n":1}}\n\n'));
+                    return;
+                }
+                return new Promise(() => {}); // stall forever
+            },
+        });
+        const gen = parseSseStream(body as unknown as ReadableStream, makeLogger(), 20);
+        const first = await gen.next();
+        expect(first.done).toBe(false);
+        await expect(gen.next()).rejects.toThrow(/idle timeout/);
     });
 });

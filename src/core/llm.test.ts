@@ -203,6 +203,7 @@ function buildDeps(
     const config = overrides.config ?? {
         getLLMUrl: () => 'http://localhost:8080/v1/chat/completions',
         getTimeoutMs: () => 5000,
+        getStreamIdleTimeoutMs: () => 5000,
         getModel: () => 'test-model',
     };
     const toolDispatcher = overrides.toolDispatcher ?? {
@@ -239,6 +240,7 @@ function buildFullDeps(overrides: {
     const config = overrides.config ?? {
         getLLMUrl: () => 'http://localhost:8080/v1/chat/completions',
         getTimeoutMs: () => 5000,
+        getStreamIdleTimeoutMs: () => 5000,
         getModel: () => 'test-model',
     };
     const toolDispatcher = overrides.toolDispatcher ?? {
@@ -1133,5 +1135,70 @@ describe('makeCallToLLM — mid-stream retry rollback', () => {
         const assistant = store.getMessages().find(m => m.role === 'assistant');
         expect(assistant!.reasoning_content).toBe('thinking...');
         expect(assistant!.content).toBe('answer');
+    });
+});
+// ===================================================================
+// SSE stream idle watchdog (streamOneTurn via makeCallToLLM)
+// ===================================================================
+
+describe('SSE stream idle watchdog', () => {
+    /** A stream that enqueues one chunk, then stalls forever — simulates a
+     *  server that accepts the connection and stops sending mid-generation. */
+    function stalledStreamResponse(firstChunk: string): Response {
+        let enqueued = false;
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (!enqueued) {
+                    enqueued = true;
+                    controller.enqueue(new TextEncoder().encode(firstChunk));
+                    return;
+                }
+                return new Promise(() => {}); // never resolves
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+
+    it('rejects when the SSE stream stalls mid-generation', async () => {
+        // The stall error message contains "timeout", so it is retry-classified;
+        // with maxRetries: 1 the run must ultimately fail rather than hang.
+        const fetchMock = vi.fn().mockImplementation(async () =>
+            stalledStreamResponse(mockSseChunk('hello'))
+        );
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            config: {
+                getLLMUrl: () => 'http://localhost:8080/v1/chat/completions',
+                getTimeoutMs: () => 5000,
+                getStreamIdleTimeoutMs: () => 20,
+                getModel: () => 'test-model',
+            },
+            message: 'test',
+            store: makeStore([]),
+            options: { maxLoops: 2, maxRetries: 1, ...FAST_RETRY },
+        });
+
+        await expect(makeCallToLLM(deps)).rejects.toThrow(/idle timeout/);
+        // One initial attempt + one retry — bounded, not infinite.
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not kill a stream that keeps delivering data', async () => {
+        // Generous idle timeout, normal finite stream: the watchdog must be
+        // invisible to healthy connections.
+        const deps = buildFullDeps({
+            config: {
+                getLLMUrl: () => 'http://localhost:8080/v1/chat/completions',
+                getTimeoutMs: () => 5000,
+                getStreamIdleTimeoutMs: () => 1000,
+                getModel: () => 'test-model',
+            },
+            message: 'test',
+            store: makeStore([]),
+            options: { maxLoops: 2, ...FAST_RETRY },
+        });
+
+        await expect(makeCallToLLM(deps)).resolves.not.toThrow();
     });
 });
