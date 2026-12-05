@@ -35,6 +35,7 @@ import { tools as defaultTools } from '../tools/index.js';
 import type { GuardrailConfigManager } from '../core/config/index.js';
 import { AppConfig } from '../core/config/index.js';
 import { ContextGauge } from './ContextGauge.js';
+import { VERSION } from '../version.js';
 import { theme } from './theme.js';
 import { useEditorInput } from './useEditorInput.js';
 
@@ -496,6 +497,12 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
 
         if (value === '/exit') { exit(); return; }
 
+        if (value === '/version') {
+            setNotification(`harry v${VERSION}`);
+            setInput('');
+            return;
+        }
+
         if (value === '/reset') {
             // Clear the terminal for a clean visual break between sessions.
             stdout.write('\x1b[2J\x1b[H');
@@ -761,6 +768,7 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
 
                 <Box paddingX={1}>
                     <Text color={theme.muted}>
+                        harry <Text color={theme.accent}>v{VERSION}</Text> |
                         Status: <Text color={theme.accent}>{stats.status.toUpperCase()}</Text> |
                         Tokens: <Text color={theme.accent}>{stats.tokens}</Text> |
                         TPS: <Text color={theme.accent}>{stats.tps.toFixed(1)}</Text> |

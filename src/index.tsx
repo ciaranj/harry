@@ -6,8 +6,15 @@ import { loadSession, createSession, SessionStore, JOB_SESSION_PREFIX } from './
 import { GuardrailConfigManager, createDefaultConfigStore } from './core/config/index.js';
 import { getLoggerInstance, closeLogger } from './core/log.js';
 import { parseJobArg, loadJob, JobValidationError, type JobConfig } from './core/job.js';
+import { VERSION } from './version.js';
 
 async function main() {
+    const argv = process.argv.slice(2);
+    if (argv.includes('--version') || argv.includes('-v')) {
+        console.log(VERSION);
+        process.exit(0);
+    }
+
     const log = getLoggerInstance(process.cwd());
 
     // Job mode: `harry -j <file>` runs a markdown-defined job autonomously to
