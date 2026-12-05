@@ -33,6 +33,16 @@ It is currently configured to work with **[llama-cpp](https://github.com/ggml-or
    npm install
    ```
 
+### Installing locally (optional)
+
+To get a `harry` command available anywhere on your machine (rather than running it from the repo via `npm run dev` / `npm run start`):
+
+```bash
+npm run build
+npm link          # symlinks the `harry` bin from package.json into your PATH
+harry --version
+```
+
 ### Configuration
 
 Create a `.env` file in the root directory based on the `.env.example` template:
@@ -75,6 +85,19 @@ npm run start
 npm test        # vitest unit tests
 npm run typecheck   # tsc --noEmit over src/ and evals/
 ```
+
+### Interactive commands
+
+| Input | Action |
+| --- | --- |
+| `/version` | Show the Harry version (also shown in the status bar; `harry --version` on the CLI) |
+| `/reset` | Start a fresh session |
+| `/compact` | Compact the conversation context |
+| `/dump_context` | Write the current context to a JSON file in your temp directory |
+| `/exit` | Leave Harry |
+| `Ctrl-R` | Scrollable review of the conversation |
+| `Ctrl-E` | Open the editor |
+| `Esc` | Cancel the current turn (or exit when idle) |
 
 ## Jobs (autonomous mode)
 
