@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { NoOpCompactionStrategy, RunningMemoryStrategy, CompactionProgressCallback } from './compaction.js';
+import {
+    NoOpCompactionStrategy,
+    RunningMemoryStrategy,
+    CompactionProgressCallback,
+    gcExternalizedOutputs,
+    COMPACTION_NOTICE_PREFIX,
+} from './compaction.js';
 import { Message, createMessage } from './types.js';
 import { SessionStore } from './session.js';
 import { createSession } from './session.js';
@@ -13,6 +19,12 @@ function makeMsg(role: Message['role'], content?: string, reasoning?: string, to
         msg.tool_call_id = tool_call_id;
     }
     return msg;
+}
+
+function makeAssistantWithCall(id: string, name: string, content = ''): Message {
+    const m = createMessage({ role: 'assistant', content });
+    m.tool_calls = [{ id, type: 'function', function: { name, arguments: '{}' } }];
+    return m;
 }
 
 function makeStore(sessionId?: string): SessionStore {
@@ -464,5 +476,252 @@ describe('RunningMemoryStrategy', () => {
         await strategy.doCompaction(store);
         // Should not throw
         expect(store.getMessages()).toBeDefined();
+    });
+});
+
+describe('RunningMemoryStrategy — compaction visibility', () => {
+    it('inserts a model-visible compaction notice before the compressed region', async () => {
+        const strategy = new RunningMemoryStrategy({ recentTurns: 1, maxToolOutputSize: 10, maxContextSize: 102400 });
+        const messages: Message[] = [
+            makeMsg('user', 'q1'),
+            makeAssistantWithCall('tc-1', 'read_files'),
+            makeMsg('tool', 'x'.repeat(100), undefined, 'tc-1'),
+            makeMsg('user', 'q2'),
+            makeMsg('assistant', 'a2'),
+        ];
+
+        const store = makeStoreWithMessages(messages);
+        await strategy.doCompaction(store);
+
+        const msgs = store.getMessages();
+        const notices = msgs.filter(m => m.role === 'system' && m.content?.startsWith(COMPACTION_NOTICE_PREFIX));
+        expect(notices).toHaveLength(1);
+        // The notice must tell the model how to get externalized content back.
+        expect(notices[0].content).toContain('retrieve_tool_output');
+        // It sits at the front of the compressed history, before the first
+        // compressed user message.
+        expect(msgs.indexOf(notices[0])).toBeLessThan(msgs.findIndex(m => m.content === 'q1'));
+    });
+
+    it('does not insert a notice when nothing was compressed', async () => {
+        // All messages fall inside the recent window; nothing changes.
+        const strategy = new RunningMemoryStrategy({ recentTurns: 5, maxContextSize: 102400 });
+        const messages: Message[] = [
+            makeMsg('user', 'q1'),
+            makeMsg('assistant', 'a1'),
+            makeMsg('user', 'q2'),
+            makeMsg('assistant', 'a2'),
+        ];
+
+        const store = makeStoreWithMessages(messages);
+        await strategy.doCompaction(store);
+
+        const notices = store.getMessages().filter(m => m.role === 'system' && m.content?.startsWith(COMPACTION_NOTICE_PREFIX));
+        expect(notices).toHaveLength(0);
+    });
+
+    it('replaces a previous compaction notice on repeated compaction', async () => {
+        const strategy = new RunningMemoryStrategy({ recentTurns: 1, maxToolOutputSize: 2000, maxContextSize: 102400 });
+        // a1 carries reasoning so the first compaction actually changes
+        // something and emits a notice.
+        const messages: Message[] = [
+            makeMsg('user', 'q1'),
+            makeMsg('assistant', 'a1', 'deep thoughts'),
+            makeMsg('user', 'q2'),
+            makeMsg('assistant', 'a2'),
+        ];
+
+        const store = makeStoreWithMessages(messages);
+        await strategy.doCompaction(store);
+        expect(store.getMessages().some(m => m.content?.startsWith(COMPACTION_NOTICE_PREFIX))).toBe(true);
+
+        messages.push(makeMsg('user', 'q3'), makeMsg('assistant', 'a3'));
+        await strategy.doCompaction(store);
+
+        const notices = store.getMessages().filter(m => m.role === 'system' && m.content?.startsWith(COMPACTION_NOTICE_PREFIX));
+        expect(notices).toHaveLength(1);
+    });
+
+    it('placeholder names the source tool and byte size', async () => {
+        const strategy = new RunningMemoryStrategy({ recentTurns: 0, maxToolOutputSize: 10, maxContextSize: 102400 });
+        const messages: Message[] = [
+            makeMsg('user', 'q'),
+            makeAssistantWithCall('tc-9', 'search_in_files'),
+            makeMsg('tool', 'y'.repeat(50), undefined, 'tc-9'),
+            // Trailing turn so the boundary lands after the tool call —
+            // with recentTurns: 0 the boundary sits on the last assistant.
+            makeMsg('user', 'q2'),
+            makeMsg('assistant', 'done'),
+        ];
+
+        const store = makeStoreWithMessages(messages);
+        await strategy.doCompaction(store);
+
+        const refMsg = store.getMessages().find(m => m.role === 'tool' && m.content?.includes('Externalized to session context'));
+        expect(refMsg).toBeDefined();
+        expect(refMsg?.content).toContain('search_in_files');
+        expect(refMsg?.content).toContain('50 bytes');
+        // The legacy guard prefix must survive so placeholders are never
+        // re-externalized on a later compaction.
+        expect(refMsg?.content).toContain('[Externalized to session context → ');
+    });
+});
+
+describe('RunningMemoryStrategy — recent tail byte cap', () => {
+    // Four user/assistant turns, each assistant carrying 200 content bytes
+    // plus reasoning. recentTurns: 3 keeps the last three turns by count.
+    function fourTurnMessages(): Message[] {
+        const messages: Message[] = [];
+        for (let i = 1; i <= 4; i++) {
+            messages.push(makeMsg('user', `q${i}`));
+            messages.push(makeMsg('assistant', `a${i}-` + 'x'.repeat(200), `reasoning ${i}`));
+        }
+        return messages;
+    }
+
+    it('compacts tail turns beyond maxRecentTailBytes', async () => {
+        const strategy = new RunningMemoryStrategy({
+            recentTurns: 3,
+            maxRecentTailBytes: 250,
+            maxContextSize: 102400,
+        });
+        const store = makeStoreWithMessages(fourTurnMessages());
+        await strategy.doCompaction(store);
+
+        const byContent = (prefix: string) => store.getMessages().find(m => m.content?.startsWith(prefix));
+        // The last assistant turn stays in the tail with full fidelity.
+        const a4 = byContent('a4-');
+        expect(a4?.reasoning_content).toBe('reasoning 4');
+        // The third turn was pushed out of the oversized tail into the
+        // compressed region, losing its reasoning.
+        const a3 = byContent('a3-');
+        expect(a3).toBeDefined();
+        expect(a3?.reasoning_content).toBeUndefined();
+    });
+
+    it('never compacts past the last assistant turn', async () => {
+        // Cap so small that even a single-turn tail exceeds it; the tail must
+        // still keep the final assistant turn (and everything after it).
+        const strategy = new RunningMemoryStrategy({
+            recentTurns: 4,
+            maxRecentTailBytes: 10,
+            maxContextSize: 102400,
+        });
+        const store = makeStoreWithMessages(fourTurnMessages());
+        await strategy.doCompaction(store);
+
+        const msgs = store.getMessages();
+        const a4 = msgs.find(m => m.content?.startsWith('a4-'));
+        expect(a4?.reasoning_content).toBe('reasoning 4');
+        expect(msgs[msgs.length - 1].content).toBe('a4-' + 'x'.repeat(200));
+    });
+
+    it('maxRecentTailBytes <= 0 disables the cap (count-based split only)', async () => {
+        const strategy = new RunningMemoryStrategy({
+            recentTurns: 2,
+            maxRecentTailBytes: 0,
+            maxContextSize: 102400,
+        });
+        const store = makeStoreWithMessages(fourTurnMessages());
+        await strategy.doCompaction(store);
+
+        const byContent = (prefix: string) => store.getMessages().find(m => m.content?.startsWith(prefix));
+        // Count-based: the last two assistant turns keep full fidelity even
+        // though the tail far exceeds the (disabled) byte cap.
+        expect(byContent('a4-')?.reasoning_content).toBe('reasoning 4');
+        expect(byContent('a3-')?.reasoning_content).toBe('reasoning 3');
+    });
+});
+
+describe('gcExternalizedOutputs', () => {
+    it('removes .txt files older than the TTL and keeps fresh ones', async () => {
+        const fs = await import('node:fs');
+        const os = await import('node:os');
+        const pathMod = await import('node:path');
+
+        const dir = fs.default.mkdtempSync(pathMod.default.join(os.default.tmpdir(), 'gc-test-'));
+        try {
+            const oldFile = pathMod.default.join(dir, 'old.txt');
+            const freshFile = pathMod.default.join(dir, 'fresh.txt');
+            const notTxt = pathMod.default.join(dir, 'notes.md');
+            fs.default.writeFileSync(oldFile, 'old');
+            fs.default.writeFileSync(freshFile, 'fresh');
+            fs.default.writeFileSync(notTxt, 'keep me');
+
+            const now = Date.now();
+            const oldTime = new Date(now - 8 * 24 * 60 * 60 * 1000); // 8 days ago
+            fs.default.utimesSync(oldFile, oldTime, oldTime);
+
+            const removed = gcExternalizedOutputs(dir, 7 * 24 * 60 * 60 * 1000, now);
+
+            expect(removed).toBe(1);
+            expect(fs.default.existsSync(oldFile)).toBe(false);
+            expect(fs.default.existsSync(freshFile)).toBe(true);
+            expect(fs.default.existsSync(notTxt)).toBe(true);
+        } finally {
+            fs.default.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('ttl <= 0 disables collection', async () => {
+        const fs = await import('node:fs');
+        const os = await import('node:os');
+        const pathMod = await import('node:path');
+
+        const dir = fs.default.mkdtempSync(pathMod.default.join(os.default.tmpdir(), 'gc-test-'));
+        try {
+            const oldFile = pathMod.default.join(dir, 'old.txt');
+            fs.default.writeFileSync(oldFile, 'old');
+            const ancient = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+            fs.default.utimesSync(oldFile, ancient, ancient);
+
+            const removed = gcExternalizedOutputs(dir, 0);
+            expect(removed).toBe(0);
+            expect(fs.default.existsSync(oldFile)).toBe(true);
+        } finally {
+            fs.default.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('missing directory is a no-op', () => {
+        expect(gcExternalizedOutputs('/nonexistent/path/for/harry/tests', 1000)).toBe(0);
+    });
+
+    it('doCompaction collects expired externalized outputs', async () => {
+        const fs = await import('node:fs');
+        const os = await import('node:os');
+        const pathMod = await import('node:path');
+
+        const tmpDir = fs.default.mkdtempSync(pathMod.default.join(os.default.tmpdir(), 'compaction-gc-'));
+        const originalCwd = process.cwd;
+        Object.defineProperty(process, 'cwd', { value: () => tmpDir });
+
+        const sessionId = 'gc-session';
+        try {
+            const outputsDir = pathMod.default.join(tmpDir, '.h', 'sessions', sessionId, 'compacted_tool_outputs');
+            fs.default.mkdirSync(outputsDir, { recursive: true });
+            const oldFile = pathMod.default.join(outputsDir, 'stale.txt');
+            fs.default.writeFileSync(oldFile, 'stale');
+            const ancient = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+            fs.default.utimesSync(oldFile, ancient, ancient);
+
+            // outputTtlDays: 1 minute — anything older than a minute goes.
+            const strategy = new RunningMemoryStrategy({
+                recentTurns: 0,
+                maxToolOutputSize: 10,
+                maxContextSize: 102400,
+                outputTtlDays: 1 / 1440,
+            });
+            const store = makeStoreWithMessages(
+                [makeMsg('tool', 'z'.repeat(50), undefined, 'tc-gc')],
+                sessionId,
+            );
+            await strategy.doCompaction(store);
+
+            expect(fs.default.existsSync(oldFile)).toBe(false);
+        } finally {
+            Object.defineProperty(process, 'cwd', { value: originalCwd });
+            fs.default.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });
