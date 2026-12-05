@@ -1,14 +1,24 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { searchInFiles, parseGrepOutput } from './searchInFiles.js';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, unlink } from 'node:fs/promises';
+
+const scratchFiles: string[] = [];
 
 describe('searchInFiles', () => {
     beforeEach(() => {
         process.env.MODEL = 'test-model';
     });
 
+    afterEach(async () => {
+        // Tests write scratch files into the repo root; clean them up so
+        // failed/interrupted runs don't leave strays behind.
+        while (scratchFiles.length) {
+            try { await unlink(scratchFiles.pop()!); } catch { /* ignore */ }
+        }
+    });
+
     it('should find matching lines in a file', async () => {
-        await writeFile('grep_test.txt', 'hello world\nfoo bar\nhello again', 'utf-8');
+        scratchFiles.push('grep_test.txt'); await writeFile('grep_test.txt', 'hello world\nfoo bar\nhello again', 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'hello', path: 'grep_test.txt' });
 
@@ -17,7 +27,7 @@ describe('searchInFiles', () => {
     });
 
     it('should return empty matches when no pattern found', async () => {
-        await writeFile('grep_test2.txt', 'xyz abc def', 'utf-8');
+        scratchFiles.push('grep_test2.txt'); await writeFile('grep_test2.txt', 'xyz abc def', 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'nonexistent_pattern_xyz', path: 'grep_test2.txt' });
 
@@ -26,7 +36,7 @@ describe('searchInFiles', () => {
     });
 
     it('should support regex patterns', async () => {
-        await writeFile('grep_test3.txt', 'abc123\nxyz789\nabc456', 'utf-8');
+        scratchFiles.push('grep_test3.txt'); await writeFile('grep_test3.txt', 'abc123\nxyz789\nabc456', 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'abc\\d+', path: 'grep_test3.txt' });
 
@@ -49,7 +59,7 @@ describe('searchInFiles', () => {
         for (let i = 0; i < 60; i++) {
             content += `match_line_${i}\n`;
         }
-        await writeFile('grep_test_many.txt', content, 'utf-8');
+        scratchFiles.push('grep_test_many.txt'); await writeFile('grep_test_many.txt', content, 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'match_line_', path: 'grep_test_many.txt' });
 
@@ -63,7 +73,7 @@ describe('searchInFiles', () => {
 
     it('should group results by file with headers', async () => {
         let content = 'fileA:line1\nfileB:line2\nfileA:line3\n';
-        await writeFile('grep_test_group.txt', content, 'utf-8');
+        scratchFiles.push('grep_test_group.txt'); await writeFile('grep_test_group.txt', content, 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: '.', path: 'grep_test_group.txt' });
 
@@ -80,7 +90,7 @@ describe('searchInFiles', () => {
         for (let i = 0; i < 12; i++) {
             content += `single_file_line_${i}\n`;
         }
-        await writeFile('grep_test_cap.txt', content, 'utf-8');
+        scratchFiles.push('grep_test_cap.txt'); await writeFile('grep_test_cap.txt', content, 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'single_file_line_', path: 'grep_test_cap.txt' });
 
@@ -92,7 +102,7 @@ describe('searchInFiles', () => {
 
     it('should truncate long match lines to MAX_LINE_LENGTH', async () => {
         const longLine = 'x'.repeat(500);
-        await writeFile('grep_test_long.txt', `short_line\n${longLine}\nanother_short\n`, 'utf-8');
+        scratchFiles.push('grep_test_long.txt'); await writeFile('grep_test_long.txt', `short_line\n${longLine}\nanother_short\n`, 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: '.', path: 'grep_test_long.txt' });
 
@@ -112,8 +122,8 @@ describe('searchInFiles', () => {
         let contentB = '';
         for (let i = 0; i < 6; i++) contentB += `file_b_line_${i}\n`;
 
-        await writeFile('grep_test_multi_a.txt', contentA, 'utf-8');
-        await writeFile('grep_test_multi_b.txt', contentB, 'utf-8');
+        scratchFiles.push('grep_test_multi_a.txt'); await writeFile('grep_test_multi_a.txt', contentA, 'utf-8');
+        scratchFiles.push('grep_test_multi_b.txt'); await writeFile('grep_test_multi_b.txt', contentB, 'utf-8');
 
         const result = await searchInFiles.execute({ pattern: 'file_.*_line_', path: '.' });
 
@@ -127,7 +137,7 @@ describe('searchInFiles', () => {
     // --- literal search tests ---
 
     it('should support literal (non-regex) search mode', async () => {
-        await writeFile('grep_test_literal.txt', 'foo.bar\nfooXbar\nfoo_bar', 'utf-8');
+        scratchFiles.push('grep_test_literal.txt'); await writeFile('grep_test_literal.txt', 'foo.bar\nfooXbar\nfoo_bar', 'utf-8');
 
         // With literal=true, 'foo.bar' should only match the exact string 'foo.bar', not 'fooXbar' or 'foo_bar'
         const result = await searchInFiles.execute({ pattern: 'foo.bar', path: 'grep_test_literal.txt', literal: true });
@@ -139,7 +149,7 @@ describe('searchInFiles', () => {
     });
 
     it('should use regex mode by default (backward compatible)', async () => {
-        await writeFile('grep_test_regex_default.txt', 'foo.bar\nfooXbar\nfoo_bar', 'utf-8');
+        scratchFiles.push('grep_test_regex_default.txt'); await writeFile('grep_test_regex_default.txt', 'foo.bar\nfooXbar\nfoo_bar', 'utf-8');
 
         // Without literal flag, 'foo.bar' should match 'foo.bar', 'fooXbar', 'foo_bar' (regex . matches any char)
         const result = await searchInFiles.execute({ pattern: 'foo.bar', path: 'grep_test_regex_default.txt' });
@@ -235,7 +245,7 @@ describe('searchInFiles', () => {
         // The pattern "$(touch /tmp/search_injection_proof_1.txt)" will be injected
         // into the grep command as: grep ... "$(touch /tmp/search_injection_proof_1.txt)" .
         // If $() is not escaped, the touch command executes.
-        await writeFile('grep_inj_a.txt', 'hello', 'utf-8');
+        scratchFiles.push('grep_inj_a.txt'); await writeFile('grep_inj_a.txt', 'hello', 'utf-8');
         const result = await searchInFiles.execute({ pattern: '$(touch /tmp/search_injection_proof_1.txt)', path: 'grep_inj_a.txt' });
 
         expect(result.success).toBe(true);
@@ -254,7 +264,7 @@ describe('searchInFiles', () => {
         try { await unlink(marker); } catch { /* ignore */ }
 
         // Backtick substitution: `touch /tmp/search_injection_proof_2.txt`
-        await writeFile('grep_inj_b.txt', 'hello', 'utf-8');
+        scratchFiles.push('grep_inj_b.txt'); await writeFile('grep_inj_b.txt', 'hello', 'utf-8');
         const result = await searchInFiles.execute({ pattern: '`touch /tmp/search_injection_proof_2.txt`', path: 'grep_inj_b.txt' });
 
         expect(result.success).toBe(true);
@@ -320,7 +330,7 @@ describe('searchInFiles', () => {
         // grep will look for a file named "; touch /tmp/search_injection_proof_3.txt ;"
         // which doesn't exist, so it returns exit code 2. The key assertion is that
         // the marker file was NOT created (proving no shell injection occurred).
-        await writeFile('grep_inj_c.txt', 'hello', 'utf-8');
+        scratchFiles.push('grep_inj_c.txt'); await writeFile('grep_inj_c.txt', 'hello', 'utf-8');
         await searchInFiles.execute({ pattern: 'hello', path: '; touch /tmp/search_injection_proof_3.txt ;' });
 
         const { existsSync } = await import('node:fs');
