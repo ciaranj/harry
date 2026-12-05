@@ -1,6 +1,6 @@
 {
   "name": "harry",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A ropey AI harness to get my head around some of the tool calling in 'proper' approaches",
   "main": "build/index.js",
   "bin": {
