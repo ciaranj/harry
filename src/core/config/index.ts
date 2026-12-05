@@ -233,11 +233,6 @@ export function parseEnv(content: string): Record<string, string> {
       const closeIdx = value.indexOf(quoteChar, 1);
       if (closeIdx !== -1) {
         value = value.slice(0, closeIdx + 1);
-        // Strip any inline comment after the closing quote
-        const rest = value.slice(closeIdx + 1).trim();
-        if (rest.startsWith('#')) {
-          value = value.slice(0, closeIdx + 1);
-        }
       }
       // Remove surrounding quotes (only if we actually found a closing quote)
       if (closeIdx !== -1 && value.length >= 2) {

@@ -7,7 +7,6 @@ import { buildLLMPayload } from '../utils.js';
 import { AppConfig } from './config/index.js';
 import { parseSseStream } from './llm-sse-parser.js';
 
-import pino from 'pino';
 import type { Logger } from 'pino';
 import type { GuardrailConfigManager } from './config/index.js';
 
@@ -61,7 +60,7 @@ export async function dispatchTool(
     args: Record<string, unknown>,
     ctx?: { guardrails?: GuardrailConfigManager; sessionStore?: SessionStore; abortSignal?: AbortSignal }
 ): Promise<string> {
-    const { toolsByName, toolsToOpenAITools } = await import('../tools/index.js');
+    const { toolsByName } = await import('../tools/index.js');
     const tool = toolsByName[name];
     if (tool) {
         // Guardrail gate: deny the call if any caller-supplied path is denied.
@@ -298,18 +297,6 @@ export function computeBackoff(attempt: number, baseDelayMs: number, jitterFacto
 }
 
 // ---------------------------------------------------------------------------
-// SseEventParser — abstraction over SSE parsing
-// ---------------------------------------------------------------------------
-
-export interface SseEventParser {
-    parseSseStream(body: ReadableStream<Uint8Array>, logger: Logger): AsyncIterable<any>;
-}
-
-/** Default implementation wrapping parseSseStream. */
-function createDefaultSseEventParser(): SseEventParser {
-    return { parseSseStream: (body, logger) => parseSseStream(body, logger) };
-}
-
 // ---------------------------------------------------------------------------
 // Options types
 // ---------------------------------------------------------------------------
