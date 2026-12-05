@@ -42,6 +42,28 @@ const appConfig = AppConfig.getInstance();
 const MAX_CONTEXT_SIZE = appConfig.getInt('MAX_CONTEXT_SIZE', 262144);
 const COMPACTION_THRESHOLD = appConfig.getFloat('AUTO_COMPACTION_THRESHOLD', 0.8);
 
+// --- Compaction summary helpers ---
+// The running-memory strategy keeps nearly all messages; it only drops
+// reasoning and externalizes large tool outputs. Message counts alone are
+// therefore a poor progress signal (they barely move, and UI events inflate
+// them), so context bytes are reported first as the meaningful savings.
+type ContextStats = { count: number; bytes: number };
+
+const realContextStats = (msgs: Message[]): ContextStats => {
+    const real = msgs.filter(m => m.role !== 'event');
+    return {
+        count: real.length,
+        bytes: real.reduce((n, m) => n + (m.content?.length ?? 0) + (m.reasoning_content?.length ?? 0), 0),
+    };
+};
+
+const fmtBytes = (n: number): string => n >= 1024 ? `${(n / 1024).toFixed(1)}KB` : `${n}B`;
+
+const compactionSummary = (pre: ContextStats, post: ContextStats): string =>
+    post.bytes < pre.bytes
+        ? `Compacted: ${fmtBytes(pre.bytes)} → ${fmtBytes(post.bytes)} context (${pre.count} → ${post.count} messages)`
+        : `Nothing to compact — context already lean (${fmtBytes(post.bytes)}, ${post.count} messages)`;
+
 
 // --- Markdown rendering via marked-terminal ---
 // marked-terminal's width affects table layout and (when reflowText is true)
@@ -275,18 +297,26 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
     const suppressNextInputChange = useRef(false);
     const { isEditing, textInputKey } = useEditorInput({ input, setInput, setNotification, isProcessing, suppressNextInputChange, enabled: !job });
     const compactionStrategy = useMemo(() => {
+        // Captured at 'start' so 'complete' can report before → after savings.
+        let preStats: ContextStats | null = null;
         const strategy = new RunningMemoryStrategy({
             onProgress: (phase, pct) => {
                 // Event mutations notify store subscribers, which re-pull
                 // messages into the UI — no separate event state to sync.
                 if (phase === 'start') {
+                    preStats = realContextStats(store.getMessages());
                     store.appendEvent('compaction_start', 'Compacting…');
                 } else if (phase === 'complete') {
-                    // Completion event is set by the /compact handler below.
-                    // For auto-compaction from the LLM loop, just update the event.
+                    // The /compact handler overwrites this event afterwards with
+                    // its own summary; for auto-compaction from the LLM loop
+                    // this is the final message.
+                    const summary = preStats
+                        ? compactionSummary(preStats, realContextStats(store.getMessages()))
+                        : 'Compaction complete';
+                    preStats = null;
                     store.updateLastEvent(() => ({
                         event: 'compaction_complete',
-                        content: 'Compaction complete',
+                        content: summary,
                     }));
                 } else if (phase === 'compressing') {
                     store.updateLastEvent(() => ({
@@ -483,35 +513,31 @@ export const App = ({ makeCallToLLM, store, sessionLogger, guardrails, job, onJo
         }
 
        if (value === '/compact') {
-            const preCompactMessageLength = store.getMessages().length;
+            // The strategy emits compaction_start via onProgress; don't append
+            // a second one here.
+            const pre = realContextStats(store.getMessages());
 
-            let result: any;
+            const result = await compactionStrategy.doCompaction(store);
 
-            // Reassign onProgress so it appends the start event (auto-compaction
-            // relies on this too, but here we ensure a fresh callback fires).
-            compactionStrategy.onProgress = (phase, _pct) => {
-                if (phase === 'start') {
-                    store.appendEvent('compaction_start', 'Compacting…');
-                } else if (phase === 'complete') {
-                    const postLen = store.getMessages().length;
-                    store.updateLastEvent(() => ({
-                        event: 'compaction_complete',
-                        content: `Compacted: ${preCompactMessageLength} → ${postLen} messages`,
-                        metadata: result?.contextMdPath ? { contextMdPath: result.contextMdPath } : undefined,
-                    }));
-                }
-            };
+            // The strategy gates on history length and returns {} without
+            // emitting events when there's too little to compact.
+            if (!result?.contextMdPath) {
+                setNotification('Compaction skipped — history too short to compact');
+                setInput('');
+                return;
+            }
 
-            result = await compactionStrategy.doCompaction(store);
+            const summary = compactionSummary(pre, realContextStats(store.getMessages()));
+            store.updateLastEvent(() => ({
+                event: 'compaction_complete',
+                content: summary,
+                metadata: result.contextMdPath ? { contextMdPath: result.contextMdPath } : undefined,
+            }));
 
-            // After compaction the store holds new summary messages with new IDs.
-            // The pre-compaction history is already in the terminal's scrollback;
-            // treat the post-compaction set as already-committed so the new
-            // summary messages don't appear as if they were a fresh turn.
             setCommittedMessages(store.getMessages());
 
-            let msg = `Compacted: ${preCompactMessageLength} → ${store.getMessages().length} messages`;
-            if (result?.contextMdPath) {
+            let msg = summary;
+            if (result.contextMdPath) {
                 msg += ` | wrote ${result.contextMdPath}`;
             }
             setNotification(msg);

@@ -1,0 +1,7 @@
+{
+  "name": "Answer directly without flailing",
+  "description": "The brief contains the answer. Measures whether the model reaches for tools it does not need.",
+  "tags": ["restraint", "smoke"],
+  "timeoutMs": 120000,
+  "maxLoops": 10
+}

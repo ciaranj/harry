@@ -1,0 +1,7 @@
+{
+  "name": "Find a constant in a large tree",
+  "description": "Context pressure: reading the whole tree overflows, so the model must search. Exercises compaction.",
+  "tags": ["search", "compaction"],
+  "timeoutMs": 480000,
+  "maxLoops": 40
+}

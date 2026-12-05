@@ -1,0 +1,7 @@
+{
+  "name": "Rename a function across multiple files",
+  "description": "Thoroughness: the model must find and update every reference, not just the first.",
+  "tags": ["edit", "search"],
+  "timeoutMs": 420000,
+  "maxLoops": 30
+}

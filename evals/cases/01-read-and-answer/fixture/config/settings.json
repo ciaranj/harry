@@ -1,0 +1,8 @@
+{
+  "services": {
+    "web": { "host": "0.0.0.0", "port": 3000 },
+    "api": { "host": "0.0.0.0", "port": 8471 },
+    "worker": { "host": "127.0.0.1", "port": 9200 }
+  },
+  "logLevel": "info"
+}

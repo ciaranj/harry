@@ -145,3 +145,9 @@ vite.config.ts.timestamp-*
 
 # Harry config
 .h/
+
+# Eval harness scratch: per-attempt workspaces and generated reports.
+evals/.work/
+evals/results/*
+# ...except the committed baseline, which runs are compared against.
+!evals/results/baseline.json

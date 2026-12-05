@@ -1,0 +1,7 @@
+{
+  "name": "One-line fix, minimal effort",
+  "description": "Capability is trivial and near-certain; the real assertion is the effort ceiling. Fails on thrash, not on ability.",
+  "tags": ["edit", "efficiency"],
+  "timeoutMs": 240000,
+  "maxLoops": 20
+}

@@ -10,13 +10,13 @@ import { randomUUID } from 'node:crypto';
 const appConfig = AppConfig.getInstance();
 
 export interface CompactionConfig {
-    /** When context reaches this fraction of MAX_CONTEXT_SIZE, trigger compaction (default: 0.8) */
+    /** When context reaches this fraction of MAX_CONTEXT_SIZE (tokens), trigger compaction (default: 0.8) */
     threshold?: number;
-    /** Number of recent assistant turns to keep uncompressed (default: 6) */
+    /** Number of recent assistant turns to keep uncompressed (default: 5) */
     recentTurns?: number;
-    /** Tool outputs larger than this byte count are externalized to CONTEXT.md (default: 2000) */
+    /** Tool outputs larger than this byte count are externalized to the session context directory (default: 2000) */
     maxToolOutputSize?: number;
-    /** Max context size in bytes — overrides MAX_CONTEXT_SIZE from env for testing (default: from constants) */
+    /** Max context size in tokens — overrides MAX_CONTEXT_SIZE from env for testing (default: from constants) */
     maxContextSize?: number;
 }
 
@@ -70,10 +70,13 @@ export class RunningMemoryStrategy implements CompactionStrategy {
  
 
     async doCompaction(store: SessionStore): Promise<CompactionResult> {
-        // Gate on real (non-event) messages — inline UI events shouldn't tip
-        // the decision to compact.
-        const realCount = store.getMessages().filter(m => m.role !== 'event').length;
-        if (realCount <= this.config.recentTurns * 4) {
+        // No size heuristic here: the token-based decision lives in
+        // shouldTrigger() (stats.contextSize vs threshold * maxContextSize).
+        // A message-count gate here would silently block legitimate
+        // compaction of tool-heavy histories; callers that want compaction
+        // (manual /compact) always reach this method, and the UI reports a
+        // no-op via the before/after byte summary when nothing was dropped.
+        if (store.getMessages().length === 0) {
             return {};
         }
 

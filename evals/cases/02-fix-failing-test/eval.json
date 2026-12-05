@@ -1,0 +1,7 @@
+{
+  "name": "Fix a failing test",
+  "description": "Diagnose a bug from a failing test, fix the source, verify. The core coding loop.",
+  "tags": ["edit", "verify"],
+  "timeoutMs": 420000,
+  "maxLoops": 30
+}

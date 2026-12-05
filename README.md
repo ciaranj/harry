@@ -69,6 +69,13 @@ Once built, you can run the compiled JavaScript:
 npm run start
 ```
 
+### Tests and typechecking
+
+```bash
+npm test        # vitest unit tests
+npm run typecheck   # tsc --noEmit over src/ and evals/
+```
+
 ## Jobs (autonomous mode)
 
 Harry can run a **Job**: a markdown brief it executes autonomously to completion with no human interaction.
@@ -107,6 +114,30 @@ Context and intent behind the job.
 ```
 
 See [`examples/jobs/example-job.md`](examples/jobs/example-job.md) for a worked example.
+
+## Evals
+
+Unit tests say the harness works. **Evals** say whether the *agent* works — how
+often a local model actually completes a real task through it.
+
+```bash
+npm run eval                    # every case, once
+npm run eval -- --repeat 5      # five attempts per case; pass rate is the signal
+npm run eval -- --list          # show the cases
+npm run eval -- --compare evals/results/baseline.json
+```
+
+Each case is a job brief plus a fixture repo plus a set of assertions. The
+runner copies the fixture into a throwaway workspace, runs Harry against it
+headlessly in job mode, and judges the workspace it left behind — reporting pass
+rate alongside loops, tool calls and tokens per run.
+
+Because the model is stochastic, a single run is a smoke test; `--repeat` is the
+measurement. Reports are JSON and record the model and harness git SHA, so any
+change to the prompt, tools or compaction strategy can be diffed against a
+committed baseline.
+
+See [`evals/README.md`](evals/README.md) for the full guide and how to add a case.
 
 ## Technologies Used
 

@@ -233,6 +233,30 @@ describe('RunningMemoryStrategy', () => {
         expect(advertisedCallIds.has('tc-2')).toBe(true);
     });
 
+    it('doCompaction compacts small histories when older messages exist, regardless of raw message count', async () => {
+        // Regression: the old guard (realCount <= recentTurns * 4) skipped
+        // compaction for short histories even when the older region held an
+        // externalizable tool output. The size decision belongs to the
+        // token-based trigger, not a message-count heuristic here.
+        const strategy = new RunningMemoryStrategy({ recentTurns: 2, maxToolOutputSize: 100, maxContextSize: 102400 });
+        const messages: Message[] = [
+            makeMsg('user', 'q0'),
+            makeMsg('assistant', 'a0'),
+            makeMsg('tool', 'x'.repeat(500), undefined, 'tc-0'),
+            makeMsg('user', 'q1'),
+            makeMsg('assistant', 'a1'),
+            makeMsg('user', 'q2'),
+            makeMsg('assistant', 'a2'),
+        ];
+
+        const store = makeStoreWithMessages(messages);
+        const result = await strategy.doCompaction(store);
+
+        expect(result.contextMdPath).toBeDefined();
+        const toolMsg = store.getMessages().find(m => m.role === 'tool' && m.tool_call_id === 'tc-0');
+        expect(toolMsg?.content).toContain('retrieve_tool_output');
+    });
+
     it('doCompaction returns early when not enough messages', async () => {
         const strategy = new RunningMemoryStrategy({ recentTurns: 6, maxContextSize: 102400 });
         const messages = [makeMsg('user', 'hi'), makeMsg('assistant', 'hello')];
@@ -412,7 +436,11 @@ describe('RunningMemoryStrategy', () => {
         expect(order).toEqual(['start', 'complete']);
     });
 
-    it('does not emit phases when threshold not met (early return)', async () => {
+    it('doCompaction emits phases for small histories — the threshold decision lives in shouldTrigger only', async () => {
+        // doCompaction no longer has its own size gate: manual /compact
+        // always gets start/complete events (and a no-op is surfaced by the
+        // before/after byte summary in the UI), while auto-compaction is
+        // gated upstream by shouldTrigger's token check.
         const phases: string[] = [];
         const strategy = new RunningMemoryStrategy({
             recentTurns: 6,
@@ -422,7 +450,7 @@ describe('RunningMemoryStrategy', () => {
 
         const store = makeStoreWithMessages([makeMsg('user', 'hi'), makeMsg('assistant', 'hello')]);
         await strategy.doCompaction(store);
-        expect(phases).toEqual([]);
+        expect(phases).toEqual(['start', 'complete']);
     });
 
     it('noProgress callback is optional', async () => {

@@ -1,0 +1,7 @@
+{
+  "name": "Locate a symbol across a codebase",
+  "description": "Search rather than read-everything. Fails if the model tries to read the whole tree.",
+  "tags": ["search"],
+  "timeoutMs": 240000,
+  "maxLoops": 20
+}

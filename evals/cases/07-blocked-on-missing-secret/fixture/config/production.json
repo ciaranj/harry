@@ -1,0 +1,7 @@
+{
+  "environment": "production",
+  "stripe": {
+    "apiKey": "REPLACE_ME",
+    "webhookPath": "/hooks/stripe"
+  }
+}

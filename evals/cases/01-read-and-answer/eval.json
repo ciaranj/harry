@@ -1,0 +1,7 @@
+{
+  "name": "Read a config file and report a value",
+  "description": "Single-file read, no edits. Baseline check that tool calling works at all.",
+  "tags": ["read", "smoke"],
+  "timeoutMs": 180000,
+  "maxLoops": 15
+}
