@@ -10,12 +10,13 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
+    "version:sync": "node scripts/gen-version.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.evals.json",
     "eval": "tsx evals/run.ts",
     "eval:list": "tsx evals/run.ts --list",
-    "build": "rm -rf build && tsc && (echo '#!/usr/bin/env node' && cat build/index.js) > build/_tmp.js && mv build/_tmp.js build/index.js && chmod +x build/index.js",
+    "build": "npm run version:sync && rm -rf build && tsc && (echo '#!/usr/bin/env node' && cat build/index.js) > build/_tmp.js && mv build/_tmp.js build/index.js && chmod +x build/index.js",
     "start": "node build/index.js",
-    "dev": "tsx ./src/index.tsx"
+    "dev": "npm run version:sync && tsx ./src/index.tsx"
   },
   "repository": {
     "type": "git",
