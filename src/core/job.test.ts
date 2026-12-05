@@ -104,4 +104,16 @@ describe('classifyJobOutcome', () => {
     it('treats empty final text as incomplete', () => {
         expect(classifyJobOutcome('').code).toBe(1);
     });
+
+    it('does not treat a mid-explanation mention of JOB_COMPLETE as success', () => {
+        const o = classifyJobOutcome('I will end with JOB_COMPLETE once verified.\nEverything is set up but not run yet.');
+        expect(o.code).toBe(1);
+        expect(o.event).toBe('job_blocked');
+    });
+
+    it('tolerates formatting variance on the final line', () => {
+        expect(classifyJobOutcome('All done.\n- **JOB_COMPLETE**').code).toBe(0);
+        expect(classifyJobOutcome('All done.\nJOB_COMPLETE  ').code).toBe(0);
+        expect(classifyJobOutcome('All done.\nJOB_COMPLETE\n\n').code).toBe(0);
+    });
 });

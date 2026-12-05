@@ -29,11 +29,15 @@ export interface JobOutcome {
 }
 
 /**
- * Classify a finished job from its final assistant message. Uses substring
- * (not line-anchored) matching so minor formatting variance from the model
- * doesn't misclassify the run. JOB_BLOCKED wins over JOB_COMPLETE so an
- * aborted job is never reported as a success, and a run that ends with no
- * sentinel at all is treated as incomplete (blocked).
+ * Classify a finished job from its final assistant message.
+ *
+ * - JOB_BLOCKED is matched anywhere in the text (fail-safe: an aborted job is
+ *   never reported as a success, even if the model mentions it mid-explanation).
+ * - JOB_COMPLETE must appear on the last non-empty line — the model can quote
+ *   the sentinel mid-explanation ("I will end with JOB_COMPLETE when done")
+ *   without meaning it. Formatting variance on that line (bullets, bold,
+ *   trailing whitespace) is still tolerated.
+ * - A run ending with no sentinel at all is treated as incomplete (blocked).
  */
 export function classifyJobOutcome(finalAssistantText: string): JobOutcome {
     const text = finalAssistantText ?? '';
@@ -45,7 +49,13 @@ export function classifyJobOutcome(finalAssistantText: string): JobOutcome {
             message: reason ? `Job blocked: ${reason}` : 'Job blocked — human intervention required',
         };
     }
-    if (/\bJOB_COMPLETE\b/.test(text)) {
+    const lines = text.trimEnd().split('\n');
+    const lastLine = (lines[lines.length - 1] ?? '').trim();
+    // Sentinel must end the final line. Optional markdown decoration around it
+    // (bold/italic/code), a word-boundary-safe prefix, and trailing
+    // punctuation are tolerated. NB: don't strip `_*` characters globally —
+    // the sentinel itself contains underscores.
+    if (/(?:^|[^A-Za-z_])JOB_COMPLETE(?:[*_`]|\s|[.!:])*\s*$/.test(lastLine)) {
         return { code: 0, event: 'job_complete', message: 'Job complete' };
     }
     return {

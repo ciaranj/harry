@@ -32,8 +32,12 @@ import path from 'node:path';
  *
  * Steps:
  *   1. `path.resolve()` — make absolute (resolves `..`, `.`).
- *   2. `fs.realpathSync()` — resolve symlinks on disk.
- *   3. `startsWith(baseDir + sep)` — ensure the file is inside the allowed tree.
+ *   2. `fs.realpathSync()` — resolve symlinks on disk. For files that do not
+ *      exist yet, realpath the parent directory instead so paths that reach
+ *      an in-bounds directory via a symlink are still recognised.
+ *   3. Compare against the realpath'd baseDir — comparing a canonicalized
+ *      path against an unresolved base would wrongly reject everything under
+ *      a symlinked cwd (e.g. macOS /tmp).
  *
  * Returns `{ canonical, withinBounds }` so callers can decide whether to
  * allow the file or reject it.
@@ -49,15 +53,27 @@ export function resolveCanonicalPath(
     canonical = fs.realpathSync(resolved);
   } catch {
     // File may not exist yet (e.g. a new file being written).
-    // Fall back to the resolved path — the directory guardrail still
-    // applies since the parent directory must exist.
-    canonical = resolved;
+    // Realpath the parent so the symlinked-directory case still resolves;
+    // fall back to the resolved path if even the parent is unreachable.
+    try {
+      canonical = path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+    } catch {
+      canonical = resolved;
+    }
+  }
+
+  let realBaseDir = baseDir;
+  try {
+    realBaseDir = fs.realpathSync(baseDir);
+  } catch {
+    // Unreadable base — keep the unresolved form; the comparison below is
+    // then only exact, which fails closed for symlinked layouts.
   }
 
   const sep = path.sep;
   const withinBounds =
-    canonical === baseDir ||
-    canonical.startsWith(baseDir + sep);
+    canonical === realBaseDir ||
+    canonical.startsWith(realBaseDir + sep);
 
   return { canonical, withinBounds };
 }

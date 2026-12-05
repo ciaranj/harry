@@ -1045,4 +1045,93 @@ describe('makeCallToLLM — guardrails plumbing', () => {
         const ctx = dispatchMock.mock.calls[0][2];
         expect(ctx?.guardrails).toBe(guardrails);
     });
+});// ===================================================================
+// Mid-stream retry rollback
+// ===================================================================
+
+describe('makeCallToLLM — mid-stream retry rollback', () => {
+    /**
+     * A response whose SSE body errors partway through, after `chunks`.
+     * Pull-based on purpose: controller.error() in start() would discard the
+     * queued chunks, so the "partial" delivery would never actually happen.
+     */
+    function brokenStreamResponse(chunks: string[], errMsg: string): Response {
+        let delivered = 0;
+        const body = new ReadableStream({
+            pull(controller) {
+                if (delivered < chunks.length) {
+                    controller.enqueue(new TextEncoder().encode(chunks[delivered++]));
+                } else {
+                    controller.error(new Error(errMsg));
+                }
+            }
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+
+    it('does not duplicate streamed content when a stream breaks mid-way and retries', async () => {
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(brokenStreamResponse([mockSseChunk('partial ')], 'fetch stream broken'))
+            .mockResolvedValueOnce(mockStreamResponse([mockSseChunk('full answer'), '[DONE]']));
+
+        const store = makeStore([]);
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            message: 'test',
+            store,
+            options: { maxLoops: 2, maxRetries: 3, ...FAST_RETRY },
+        });
+
+        await makeCallToLLM(deps);
+
+        const contents = store.getMessages().filter(m => m.role === 'assistant').map(m => m.content);
+        expect(contents).toEqual(['full answer']);
+    });
+
+    it('does not duplicate tool-call arguments across a mid-stream retry', async () => {
+        const dispatchMock = vi.fn().mockResolvedValue('tool result');
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(brokenStreamResponse([mockToolCallSse('tc1', 'get_git_diff', '{"sta')], 'fetch stream broken'))
+            .mockResolvedValueOnce(mockStreamResponse([mockToolCallSse('tc1', 'get_git_diff', '{}'), '[DONE]']))
+            .mockResolvedValueOnce(mockStreamResponse([mockSseChunk('done'), '[DONE]']));
+
+        const store = makeStore([]);
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            toolDispatcher: { dispatchTool: dispatchMock },
+            message: 'test',
+            store,
+            options: { maxLoops: 3, maxRetries: 3, ...FAST_RETRY },
+        });
+
+        await makeCallToLLM(deps);
+
+        expect(dispatchMock).toHaveBeenCalled();
+        const args = dispatchMock.mock.calls[0][1];
+        expect(args).toEqual({});
+    });
+
+    it('does not duplicate reasoning content across a mid-stream retry', async () => {
+        const reasoningChunk = (content: string) => `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning_content: content } }]
+        })}\n\n`;
+
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(brokenStreamResponse([reasoningChunk('thinking...')], 'fetch stream broken'))
+            .mockResolvedValueOnce(mockStreamResponse([reasoningChunk('thinking...'), mockSseChunk('answer'), '[DONE]']));
+
+        const store = makeStore([]);
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            message: 'test',
+            store,
+            options: { maxLoops: 2, maxRetries: 3, ...FAST_RETRY },
+        });
+
+        await makeCallToLLM(deps);
+
+        const assistant = store.getMessages().find(m => m.role === 'assistant');
+        expect(assistant!.reasoning_content).toBe('thinking...');
+        expect(assistant!.content).toBe('answer');
+    });
 });

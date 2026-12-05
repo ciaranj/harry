@@ -491,6 +491,20 @@ async function streamOneTurn(
             if (signal?.aborted) throw new Error("Aborted");
             const isR = isRetryableError(e);
             if (!isR || attempt >= maxRetries) throw e;
+            // Roll back partial streaming state before retrying: deltas are
+            // appended to the store and to the local accumulators as they
+            // arrive, so without this the retry would duplicate content,
+            // reasoning, and tool-call arguments.
+            toolCalls.length = 0;
+            tokenCount.value = 0;
+            finishReason = undefined;
+            store.updateMessages(msgs => {
+                const last = msgs[msgs.length - 1];
+                if (last && last.role === 'assistant') {
+                    msgs[msgs.length - 1] = { ...last, content: '', reasoning_content: undefined, tool_calls: undefined };
+                }
+                return msgs;
+            });
             const streamDelayMs = computeBackoff(attempt, baseDelayMs, jitterFactor);
             logger.debug({ attempt, nextAttempt: attempt + 1, delayMs: streamDelayMs }, `Retrying stream in ${Math.round(streamDelayMs)}ms`);
             await sleepFn(streamDelayMs);
