@@ -8,6 +8,7 @@ import { Text } from 'ink';
 import { Tool, ToolCallContext } from '../types.js';
 import { sessionDirPath } from '../../core/session.js';
 import { AppConfig } from '../../core/config/index.js';
+import { getWebRetryConfig, isTransientWebError, withWebRetry } from './retry.js';
 
 // ---------------------------------------------------------------------------
 // Configurable limits
@@ -355,12 +356,21 @@ export const fetchUrl: Tool<FetchUrlArgs, FetchUrlResult> = {
 
       // Use a temp file when no session; session-scoped file otherwise
       const targetPath = cachedFile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'harry-fetch-')) + '/temp.bin';
-      const streamResult = await streamToCacheFile(
-        url,
-        targetPath,
-        maxBytes,
-        timeoutMs,
-        ctx?.abortSignal,
+      const { maxRetries, baseDelayMs } = getWebRetryConfig();
+      const streamResult = await withWebRetry(
+        () => streamToCacheFile(url, targetPath, maxBytes, timeoutMs, ctx?.abortSignal),
+        {
+          maxRetries,
+          baseDelayMs,
+          signal: ctx?.abortSignal,
+          // Retry connection-level failures and 5xx; timeouts, aborts, and
+          // 4xx are final.
+          shouldRetry: (res, err) => {
+            if (ctx?.abortSignal?.aborted) return false;
+            if (err !== undefined) return isTransientWebError(err);
+            return !!res && res.status >= 500 && !res.timedOut && !res.aborted;
+          },
+        }
       );
 
       if (streamResult.aborted) {

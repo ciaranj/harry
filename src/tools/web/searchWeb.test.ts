@@ -1,5 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { searchWeb } from './searchWeb.js';
+
+// Some tests spy on global.fetch. Without restoring between tests the spies
+// stack on global.fetch, so a later test's fresh spy sees inflated call counts.
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 describe('searchWeb', () => {
     it('should return results when SEARXNG is configured', async () => {
@@ -59,6 +65,34 @@ describe('searchWeb', () => {
         const text = searchWeb.renderCallText({ query: 'test & "quotes"' });
         expect(text).toBe('Searching web for "test & "quotes""');
     });
+
+    // --- retry tests (mocked fetch — no real network) ---
+
+    it('should retry on 5xx responses and succeed', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: () => Promise.resolve({ results: [{ title: 't', url: 'https://u.test/1', content: 'c' }] }),
+            } as any);
+
+        const result = await searchWeb.execute({ query: 'retry test' });
+
+        expect(result.success).toBe(true);
+        expect(result.results).toHaveLength(1);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+    }, 20000);
+
+    it('should give up after bounded retries on persistent 5xx', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockResolvedValue({ ok: false, status: 503 } as Response);
+
+        const result = await searchWeb.execute({ query: 'always failing' });
+
+        expect(result.success).toBe(false);
+        // 1 initial attempt + configured retries (default 2)
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+    }, 20000);
 
     // --- timeout test ---
 

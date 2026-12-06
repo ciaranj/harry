@@ -7,6 +7,7 @@ const DEFAULT_TIMEOUT_MS = 60_000; // 60 seconds
 import React from 'react';
 import { Text } from 'ink';
 import { Tool, ToolCallContext } from '../types.js';
+import { getWebRetryConfig, isTransientWebError, withWebRetry } from './retry.js';
 
 interface SearchWebArgs {
   query: string;
@@ -68,7 +69,23 @@ export const searchWeb: Tool<SearchWebArgs, SearchWebResult> = {
       url.searchParams.append('q', query);
       url.searchParams.append('format', 'json');
       const timeoutMs = appConfig.getInt('WEB_FETCH_TIMEOUT_MS') || DEFAULT_TIMEOUT_MS;
-      const res = await fetchWithTimeout(url.toString(), timeoutMs, _ctx?.abortSignal);
+      const { maxRetries, baseDelayMs } = getWebRetryConfig();
+      const res = await withWebRetry(
+        () => fetchWithTimeout(url.toString(), timeoutMs, _ctx?.abortSignal),
+        {
+          maxRetries,
+          baseDelayMs,
+          signal: _ctx?.abortSignal,
+          // Retry connection-level failures and 5xx; timeouts and aborts
+          // are final.
+          shouldRetry: (res, err) => {
+            if (_ctx?.abortSignal?.aborted) return false;
+            if (err !== undefined) return isTransientWebError(err);
+            return !!res && res.status >= 500;
+          },
+        }
+      );
+      if (res.status >= 500) return { success: false, results: [] };
       const data = await res.json();
       if (data.error) return { success: false, results: [] };
       if (!data.results?.length) return { success: true, results: [] };

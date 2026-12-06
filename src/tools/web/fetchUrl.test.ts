@@ -168,6 +168,59 @@ describe('fetchUrl', () => {
         expect(fetchSpy).toHaveBeenCalledTimes(1);
     }, 20000);
 
+    // --- retry tests (mocked fetch — no real network) ---
+
+    it('should retry on 5xx responses and succeed', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response('hello world', { status: 200 }));
+
+        const result = await fetchUrl.execute({ url: 'https://example.com/retry-5xx' });
+
+        expect(result.success).toBe(true);
+        expect(result.content).toBe('hello world');
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+    }, 20000);
+
+    it('should not retry on 4xx responses', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockResolvedValue(new Response('not found', { status: 404 }));
+
+        const result = await fetchUrl.execute({ url: 'https://example.com/no-retry-404' });
+
+        expect(result.success).toBe(false);
+        expect(result.status).toBe(404);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+    }, 20000);
+
+    it('should retry on transient network errors then succeed', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockRejectedValueOnce(new TypeError('fetch failed'))
+            .mockResolvedValueOnce(new Response('recovered', { status: 200 }));
+
+        const result = await fetchUrl.execute({ url: 'https://example.com/retry-network' });
+
+        expect(result.success).toBe(true);
+        expect(result.content).toBe('recovered');
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+    }, 20000);
+
+    it('should not retry when the signal is already aborted', async () => {
+        const fetchSpy = vi.spyOn(global, 'fetch')
+            .mockResolvedValue(new Response('unavailable', { status: 503 }));
+        const ac = new AbortController();
+        ac.abort();
+
+        const result = await fetchUrl.execute(
+            { url: 'https://example.com/no-retry-abort' },
+            { abortSignal: ac.signal }
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.status).toBe(503);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+    }, 20000);
+
     // --- render tests ---
 
     it('renderCallText should show "Fetching" with the URL', () => {
