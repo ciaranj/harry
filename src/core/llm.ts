@@ -214,7 +214,12 @@ export interface LLMConfig {
      *  that stops mid-generation hangs the agent forever. */
     getStreamIdleTimeoutMs(): number;
     getModel(): string;
+    /** Max serialized request payload in bytes. When exceeded, compaction is
+     *  forced before the request. Optional: unset/0 disables the check. */
+    getMaxPayloadBytes?(): number;
 }
+
+const DEFAULT_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
 
 /** Default implementation reading from AppConfig singleton. */
 export function createDefaultLLMConfig(): LLMConfig {
@@ -226,7 +231,8 @@ export function createDefaultLLMConfig(): LLMConfig {
         },
         getTimeoutMs: () => config.getInt('LLM_TIMEOUT_MS') || 600_000,
         getStreamIdleTimeoutMs: () => config.getInt('LLM_STREAM_IDLE_TIMEOUT_MS') || 120_000,
-        getModel: () => config.getString('MODEL') ?? ''
+        getModel: () => config.getString('MODEL') ?? '',
+        getMaxPayloadBytes: () => config.getInt('MAX_PAYLOAD_BYTES', DEFAULT_MAX_PAYLOAD_BYTES)
     };
 }
 
@@ -612,7 +618,34 @@ export async function makeCallToLLM(deps: MakeCallToLLMDeps): Promise<void> {
                 parameters: t.schema
             }
         }));
-        const body = JSON.stringify(buildLLMPayload(store.getMessages(), openAITools, options?.systemPrompt));
+        let body = JSON.stringify(buildLLMPayload(store.getMessages(), openAITools, options?.systemPrompt));
+
+        // Total payload budget: compaction is turn-threshold based, so a burst
+        // of large tool results can push the request over the byte limit
+        // between thresholds. Force one compaction when that happens, rebuild
+        // the payload, and send anyway if it still doesn't fit — dropping the
+        // latest turn is not an option, and failing the request outright would
+        // strand the session.
+        const maxPayloadBytes = config.getMaxPayloadBytes?.() ?? 0;
+        if (maxPayloadBytes > 0 && Buffer.byteLength(body, 'utf-8') > maxPayloadBytes) {
+            sessionLogger.warn(
+                { payloadBytes: Buffer.byteLength(body, 'utf-8'), maxPayloadBytes },
+                'Payload over byte budget — forcing compaction before request'
+            );
+            try {
+                await compactionStrategy.doCompaction(store);
+            } catch (compactErr) {
+                sessionLogger.error({ error: String(compactErr) }, 'Forced pre-request compaction failed (non-fatal)');
+            }
+            body = JSON.stringify(buildLLMPayload(store.getMessages(), openAITools, options?.systemPrompt));
+            const afterBytes = Buffer.byteLength(body, 'utf-8');
+            if (afterBytes > maxPayloadBytes) {
+                sessionLogger.warn(
+                    { payloadBytes: afterBytes, maxPayloadBytes },
+                    'Payload still over budget after compaction — sending anyway'
+                );
+            }
+        }
 
         const startTime = process.hrtime.bigint();
         const { toolCalls, finishReason, stats } = await streamOneTurn(

@@ -1,112 +1,93 @@
 # Compaction review — message stream legibility
 
 Review of how this harness compacts conversation history and how the messages it
-produces are visible to the model (and to the user). Reviewed against
-`src/core/compaction.ts`, `src/core/llm.ts`, `src/core/session.ts`,
-`src/utils.ts`, `src/core/types.ts`, `src/ui/App.tsx`, and
+produces are visible to the model (and to the user). Originally reviewed against
+the pre-`f5ecd90` code; **updated against `19b0a54`** with status annotations.
+Files: `src/core/compaction.ts`, `src/core/llm.ts`, `src/core/session.ts`,
+`src/utils.ts`, `src/core/types.ts`, `src/ui/App.tsx`,
 `src/tools/system/retrieveToolOutput.tsx`.
 
-## How it works (short version)
+## How it works (current)
 
 - `src/core/llm.ts` runs the tool-call loop. After each iteration,
-  `persistAndCompact()` calls `compactionStrategy.shouldTrigger(store)`
-  (`src/core/compaction.ts:64`). The trigger is a **stale, count/size heuristic**:
+  `persistAndCompact()` calls `compactionStrategy.shouldTrigger(store)`:
   `stats.contextSize > threshold (default 0.8) * maxContextSize (262144)`,
   read from the previous turn's reported context size.
-- On trigger (or manual `/compact`), `RunningMemoryStrategy.doCompaction()`
-  (`src/core/compaction.ts:72`):
+- On trigger (or manual `/compact`), `RunningMemoryStrategy.doCompaction()`:
   1. `onProgress('start')` — the UI appends a `compaction_start` event.
-  2. Finds the boundary at the `recentTurns`-th-to-last `assistant` message
-     (`src/core/compaction.ts:88-98`).
-  3. Compresses everything before the boundary (`src/core/compaction.ts:130-180`):
-     - assistant `reasoning_content` and `tool_calls` JSON are **deleted**;
+  2. Lazy GC: externalized `.txt` outputs older than
+     `COMPACTED_OUTPUT_TTL_DAYS` (default 7) are collected from the session's
+     `compacted_tool_outputs` directory.
+  3. Finds the boundary at the `recentTurns`-th-to-last `assistant` message, then
+     moves older assistant turns into the compressed region while the tail stays
+     over `maxRecentTailBytes` (default 32768, env-tunable, `<= 0` disables). The
+     last assistant turn is never compacted.
+  4. Compresses everything before the boundary:
+     - assistant `reasoning_content` is dropped (`tool_calls` are **preserved** —
+       stripping them used to orphan tool results and stall the loop);
      - tool outputs larger than `maxToolOutputSize` (2000 bytes) are replaced with
-       a `[Externalized to session context → use retrieve_tool_output("…") to retrieve]`
-       placeholder;
-     - tool outputs at or below the limit pass through **verbatim**.
-  4. Appends one `history_compacted` event and splices
-     `[...compressed, ...recentMessages]` into the store
-     (`src/core/compaction.ts:191`).
+       a self-describing placeholder:
+       `[Externalized to session context → <tool> output, <N> bytes → use retrieve_tool_output("<id>") to retrieve]`;
+     - prior `[Compaction notice]` messages are dropped; other system messages pass
+       through;
+     - earlier inline events (resets, prior markers) collapse into one
+       `history_compacted` event.
+  5. Inserts a model-visible `[Compaction notice]` system message at the front of
+     the compressed region when the compaction actually changed something the
+     model would notice (messages dropped, reasoning stripped, outputs
+     externalized). The notice states what happened and how to use
+     `retrieve_tool_output("<id>")`. Superseded notices are replaced, not stacked.
+  6. Splices `[notice?, ...compressed, ...recentMessages]` into the store;
+     `onProgress('complete')` patches the start event in place via
+     `store.updateLastEvent`.
 
-- `buildLLMPayload()` (`src/utils.ts:24`) strips all `role: 'event'` messages before
-  sending to the model. So `compaction_start`, `compaction_complete`, and
-  `history_compacted` are UI-only markers. That is the single most consequential
-  fact about this design, and it cuts both ways: events stay out of the payload,
-  but the model **never learns that history was compacted**.
+- `buildLLMPayload()` (`src/utils.ts`) strips all `role: 'event'` messages before
+  sending. The compaction notice is a persisted `role: 'system'` message and **is**
+  sent — the model now learns that history was compacted, with counts and
+  retrieval instructions.
 
-## Why the messages are confusing to the model
+## Status of the original findings
 
-1. **No compaction notice reaches the model.** The `history_compacted` marker,
-   the start/complete events, and the `/compact` notification line are all
-   UI-only. The model receives a message list that looks continuous: compressed
-   content on the left, full-fidelity content on the right, with no marker
-   explaining either. The only evidence is indirect — reasoning suddenly absent,
-   a tool output replaced by a placeholder.
-2. **The placeholder is underspecified.** It says one thing: "retrieve this ID."
-   It does not say which tool produced the output, how large it was, whether it is
-   needed again, or that the model may be on a tight budget. The only place the
-   mechanism is explained is the `retrieve_tool_output` tool description
-   (`src/tools/system/retrieveToolOutput.tsx`).
-3. **Mixed fidelity with no uniform rule.** Reasoning is always dropped silently;
-   a 2 KB-and-one-byte tool output becomes a placeholder while a 1999-byte output
-   passes through verbatim. Two nearly identical-looking tool results can be in
-   completely different modes with no signal distinguishing them.
-4. **Unbounded recent tail.** The split is count-based (`recentTurns`, default 5
-   — docstring says 6 at `compaction.ts:70`) with no byte cap. The last 5 assistant
-   turns are sent in full fidelity regardless of size. A 100 KB tool output in the
-   tail still goes to the model in full, so the promised reduction is not guaranteed.
-5. **Stale trigger signal.** The trigger reads the previous turn's `contextSize`,
-   computed before this payload is built. The payload may still be over budget
-   after compaction, and the compaction is not the thing that keeps the payload
-   within budget — the budget is an estimate.
-6. **Static `history_compacted` content.** It emits `content: 'Earlier history compacted'`
-   with no count of what was compressed, so neither the model nor the user can
-   tell how much was dropped. The `/compact` notification line
-   (`Compacted: N → M messages`) is better, but it is a one-shot notification that
-   scrolls away, not part of the streamed context.
+| # | Finding | Status |
+|---|---------|--------|
+| 1 | No compaction notice reaches the model | **Fixed** `f5ecd90` — `[Compaction notice]` system message at the compressed-region boundary |
+| 2 | Placeholder underspecified (no tool/size) | **Fixed** `f5ecd90` — names the source tool and byte count; legacy prefix kept so placeholders are never re-externalized |
+| 3 | Mixed fidelity with no uniform rule | **Mostly fixed** — placeholder size makes the 2KB-vs-1999B distinction visible to the model; reasoning-drop is now announced by the notice |
+| 4 | Unbounded recent tail | **Fixed** `f5ecd90` — `maxRecentTailBytes` byte cap, never compacting past the last assistant turn |
+| 5 | Stale trigger signal | **Open** — see below |
+| 6 | Static `history_compacted` content | **Mostly fixed** — the model gets counts via the notice; the UI `history_compacted` event content is still `'Earlier history compacted'` with no counts |
 
-## Bugs found
+Original "Bugs found" — all resolved, mostly by an earlier refactor:
 
-- **Stale `onProgress` after manual `/compact`** (`src/ui/App.tsx:485-511`). The
-  manual handler reassigns `compactionStrategy.onProgress` to a closure capturing
-  `preCompactMessageLength` from *that* invocation, and never restores the
-  default (memoized at `src/ui/App.tsx:277`) handler. Every auto-compaction after
-  one manual compaction uses this stale handler: completion events will show N
-  from the stale invocation, and the event's `metadata` will be `undefined`
-  (see next item).
-- **`result?.contextMdPath` in the `complete` callback is always `undefined`**
-  (`src/ui/App.tsx:500`). The callback runs *inside* `doCompaction()`, before
-  `result = await compactionStrategy.doCompaction(store)` (line 505) is assigned.
-  The `complete` callback therefore reads a stale/undefined `result` every time,
-  so the event metadata never carries `contextMdPath`.
-- **Stale comment** (`src/ui/App.tsx:507`): "the store holds new summary messages
-  with new IDs" — compaction does not create new IDs for preserved messages.
-  It mutates contents in place and only adds one `history_compacted` message
-  with a new ID.
-- **Doc/code drift**: `recentTurns` docstring (`src/core/compaction.ts:70`) says
-  "default: 6", code default is 5 (`src/core/compaction.ts:57`).
-- **Duplicate guard mismatch**: `realCount <= this.config.recentTurns * 4`
-  (`src/core/compaction.ts:76`) counts non-event messages, but the split counts
-  `assistant` messages — the guard is a heuristic and not directly tied to what
-  the split will preserve.
+- Stale `onProgress` after manual `/compact`: the handler no longer reassigns the
+  strategy's callback; completion is patched via `store.updateLastEvent`.
+- `result?.contextMdPath` read before assignment: `result` is now used strictly
+  after `await doCompaction` returns.
+- Stale "new summary messages with new IDs" comment: removed.
+- `recentTurns` docstring drift and the `realCount <= recentTurns * 4` guard
+  mismatch: guard removed entirely (size decisions live in `shouldTrigger`;
+  regression tests pin this).
 
-## Recommendations
+## Open items
 
-1. **Send a compaction notice to the model** — a `role: 'system'` message or a
-   boundary preamble before the compressed region, e.g. "N earlier messages were
-   compacted: reasoning stripped, tool outputs > 2 KB externalized — use
-   `retrieve_tool_output` for any you need."
-2. **Make the placeholder self-describing** — include the tool name, byte size,
-   and a short summary or ID, so the model can decide whether retrieval is worth
-   it.
-3. **Anchor the boundary in the payload**, not just the UI — e.g. a system-role
-   marker separating the compressed region from the recent tail.
-4. **Cap the recent tail by bytes**, not only by count, and enforce the total
-   budget in `buildLLMPayload` (or before the payload is sent), rather than
-   relying on a stale pre-computed stat.
-5. **Restore `compactionStrategy.onProgress`** after the manual `/compact`
-   handler (or pass the strategy per call) so auto-compaction after a manual
-   compaction uses the correct handler. Fix the `complete` callback's access to
-   `result` (capture it after assignment, or patch the event after
-   `doCompaction` returns).
-6. **Fix the stale comment and the `recentTurns` docstring** to match the code.
+1. **Stale trigger signal.** The trigger still reads the previous turn's
+   `contextSize` stat, and nothing enforces a total payload budget after
+   compaction — a payload can still be over budget post-compaction (compaction
+   reduces, it doesn't guarantee). Enforcing a byte/token budget in
+   `buildLLMPayload` (or immediately before the request) would close this. Tracked
+   in `TODO.md` under "Compaction follow-ups".
+2. **Static `history_compacted` event content.** Minor: the UI event says
+   `'Earlier history compacted'` with no counts. The streamed notification and the
+   model-visible notice both carry real numbers now, so this is cosmetic.
+3. **Stale comment in the `/compact` handler** (`src/ui/App.tsx`): "The strategy
+   gates on history length and returns {} without emitting events when there's too
+   little to compact" — that gate was removed (doCompaction now always runs and
+   always returns a `contextMdPath`, so the "Compaction skipped" branch is
+   effectively dead). Fix the comment or the branch.
+
+## Verification
+
+`src/core/compaction.test.ts` pins all of the above: 34 tests including the
+notice lifecycle (insert/replace/supersede), placeholder naming, tail-cap
+semantics (including the never-compact-past-last-assistant invariant), GC TTL,
+tool_call pairing, and the always-emit behavior for small histories.

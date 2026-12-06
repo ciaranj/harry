@@ -1236,3 +1236,127 @@ describe('SSE stream idle watchdog', () => {
         await expect(makeCallToLLM(deps)).resolves.not.toThrow();
     });
 });
+
+// ===================================================================
+// Tests — total payload budget (forced pre-request compaction)
+// ===================================================================
+
+describe('makeCallToLLM — payload budget enforcement', () => {
+    let fetchMock: Mocked<HttpClient>['fetchWithTimeout'];
+    let loggerMock: ReturnType<typeof makeMockLogger>;
+
+    beforeEach(() => {
+        fetchMock = vi.fn();
+        loggerMock = makeMockLogger();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function baseConfig(maxPayloadBytes?: number): Partial<LLMConfig> {
+        return {
+            getLLMUrl: () => 'http://localhost:8080/v1/chat/completions',
+            getTimeoutMs: () => 5000,
+            getStreamIdleTimeoutMs: () => 5000,
+            getModel: () => 'test-model',
+            ...(maxPayloadBytes !== undefined ? { getMaxPayloadBytes: () => maxPayloadBytes } : {}),
+        };
+    }
+
+    it('forces compaction when the payload exceeds the byte budget and sends the compacted payload', async () => {
+        fetchMock.mockResolvedValue(mockStreamResponse([mockSseChunk('done')]));
+
+        const bigContent = 'x'.repeat(20000);
+        const store = makeStore([createMessage({ role: 'user', content: bigContent })]);
+        const doCompaction = vi.fn(async (s: SessionStore) => {
+            s.updateMessages(() => [createMessage({ role: 'user', content: 'small' })]);
+            return {};
+        });
+        const strategy = { shouldTrigger: () => false, doCompaction } as unknown as NoOpCompactionStrategy;
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            config: baseConfig(1000),
+            message: 'go',
+            store,
+            compactionStrategy: strategy,
+            sessionLogger: loggerMock,
+            options: { maxLoops: 1, maxRetries: 0 },
+        });
+
+        await makeCallToLLM(deps);
+
+        expect(doCompaction).toHaveBeenCalledTimes(1);
+        // The request body must be rebuilt from the compacted store.
+        const body = String((fetchMock as any).mock.calls[0][0].body);
+        expect(body).not.toContain(bigContent);
+    });
+
+    it('does not force compaction when the payload is within budget', async () => {
+        fetchMock.mockResolvedValue(mockStreamResponse([mockSseChunk('done')]));
+
+        const store = makeStore([createMessage({ role: 'user', content: 'x'.repeat(500) })]);
+        const doCompaction = vi.fn();
+        const strategy = { shouldTrigger: () => false, doCompaction } as unknown as NoOpCompactionStrategy;
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            config: baseConfig(10_000_000),
+            message: 'go',
+            store,
+            compactionStrategy: strategy,
+            sessionLogger: loggerMock,
+            options: { maxLoops: 1, maxRetries: 0 },
+        });
+
+        await makeCallToLLM(deps);
+
+        expect(doCompaction).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends anyway when still over budget after compaction', async () => {
+        fetchMock.mockResolvedValue(mockStreamResponse([mockSseChunk('done')]));
+
+        const store = makeStore([createMessage({ role: 'user', content: 'x'.repeat(5000) })]);
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            config: baseConfig(10), // nothing can fit in 10 bytes
+            message: 'go',
+            store,
+            compactionStrategy: new NoOpCompactionStrategy(),
+            sessionLogger: loggerMock,
+            options: { maxLoops: 1, maxRetries: 0 },
+        });
+
+        await expect(makeCallToLLM(deps)).resolves.not.toThrow();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // The over-budget condition must be logged, not silently swallowed.
+        expect(loggerMock.warn).toHaveBeenCalled();
+    });
+
+    it('does not enforce a budget when the config method is unset', async () => {
+        fetchMock.mockResolvedValue(mockStreamResponse([mockSseChunk('done')]));
+
+        const store = makeStore([createMessage({ role: 'user', content: 'x'.repeat(20000) })]);
+        const doCompaction = vi.fn();
+        const strategy = { shouldTrigger: () => false, doCompaction } as unknown as NoOpCompactionStrategy;
+
+        const deps = buildFullDeps({
+            client: { fetchWithTimeout: fetchMock },
+            config: baseConfig(), // no getMaxPayloadBytes
+            message: 'go',
+            store,
+            compactionStrategy: strategy,
+            sessionLogger: loggerMock,
+            options: { maxLoops: 1, maxRetries: 0 },
+        });
+
+        await makeCallToLLM(deps);
+
+        expect(doCompaction).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});
