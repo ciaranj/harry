@@ -28,7 +28,8 @@ export const findFile: Tool<FindFileArgs, FindFileResult> = {
     required: ["pattern"]
   } as const,
   permissionTargets: ({ path: p }: FindFileArgs) => (p ? [p] : []),
-  execute: async ({ pattern, path: startPath = '.', ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: FindFileArgs, _ctx?: ToolCallContext): Promise<FindFileResult> => {
+  execute: async ({ pattern, path: startPath = '.', ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: FindFileArgs, ctx?: ToolCallContext): Promise<FindFileResult> => {
+    if (ctx?.abortSignal?.aborted) return { success: false, files: [] };
     try {
       const fs = await import('node:fs/promises');
       const path = (await import('node:path')).default;
@@ -45,6 +46,8 @@ export const findFile: Tool<FindFileArgs, FindFileResult> = {
 
       const walk = async (currentDir: string, depth = 0) => {
         if (depth > 20) return;
+        // Cooperative abort: stop descending once the caller is gone.
+        if (ctx?.abortSignal?.aborted) return;
         const resolved = await fs.realpath(currentDir).catch(() => currentDir);
         if (visitedDirs.has(resolved)) return;
         visitedDirs.add(resolved);

@@ -315,6 +315,18 @@ describe('searchInFiles', () => {
         expect(result.matches.some(l => l.startsWith('[Note:'))).toBe(false);
     });
 
+    // --- abort tests ---
+
+    it('should return failure when the signal is already aborted', async () => {
+        const ac = new AbortController();
+        ac.abort();
+
+        const result = await searchInFiles.execute({ pattern: 'hello' }, { abortSignal: ac.signal });
+
+        expect(result.success).toBe(false);
+        expect(result.matches).toEqual([]);
+    });
+
     it('should return matches even when stderr note is present with no stdout', () => {
         const result = parseGrepOutput('', '[Note: Permission denied: /root/.cache]');
         expect(result.success).toBe(true);

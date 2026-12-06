@@ -57,6 +57,16 @@ describe('findFile', () => {
         expect(result.files).toHaveLength(0);
     });
 
+    it('should return failure when the signal is already aborted', async () => {
+        const ac = new AbortController();
+        ac.abort();
+
+        const result = await findFile.execute({ pattern: '*.ts' }, { abortSignal: ac.signal });
+
+        expect(result.success).toBe(false);
+        expect(result.files).toEqual([]);
+    });
+
     it('should return error for non-existent directory', async () => {
         const result = await findFile.execute({ pattern: '*.txt', path: 'nonexistent_dir_12345' });
 

@@ -35,8 +35,11 @@ export const getFileTree: Tool<GetFileTreeArgs, FileTreeResult> = {
     required: ["path"]
   } as const,
   permissionTargets: ({ path: p }: GetFileTreeArgs) => [p],
-  execute: async (args: GetFileTreeArgs, _ctx?: ToolCallContext): Promise<FileTreeResult> => {
+  execute: async (args: GetFileTreeArgs, ctx?: ToolCallContext): Promise<FileTreeResult> => {
     const { path: dirPath, max_depth = 3, ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] } = args;
+    if (ctx?.abortSignal?.aborted) {
+      return { success: false, tree: '' };
+    }
     try {
       const formatSize = (bytes: number): string => {
         if (bytes < 1024) return `${bytes}B`;
@@ -47,6 +50,8 @@ export const getFileTree: Tool<GetFileTreeArgs, FileTreeResult> = {
 
       const build = async (p: string, currentDepth: number, ignorePatterns: string[], indent = ""): Promise<string> => {
         if (currentDepth >= max_depth) return "";
+        // Cooperative abort: stop descending once the caller is gone.
+        if (ctx?.abortSignal?.aborted) return "";
         let entries;
         try { entries = await readdir(p, { withFileTypes: true }); }
         catch (e: any) { return `${indent}[DIR] ${path.basename(p)} (Permission Denied)\n`; }

@@ -415,4 +415,35 @@ describe('readFiles', () => {
         expect(result[1].unreadBytes).toBe(6 * 1024); // 25KB - 19KB read
         expect(Buffer.byteLength(result[1].content ?? '', 'utf-8')).toBe(19 * 1024);
     });
+
+    // --- abort tests ---
+
+    it('should return no results when the signal is already aborted', async () => {
+        const file = tmpPath('abort1.txt');
+        await writeFile(file, 'content');
+        const ac = new AbortController();
+        ac.abort();
+
+        const result = await readFiles.execute({ paths: [{ path: file }] }, { abortSignal: ac.signal });
+
+        expect(result).toEqual([]);
+    });
+
+    it('should stop reading remaining files when aborted mid-call', async () => {
+        const files = [tmpPath('abort2a.txt'), tmpPath('abort2b.txt'), tmpPath('abort2c.txt')];
+        for (const f of files) await writeFile(f, 'x');
+
+        const ac = new AbortController();
+        const promise = readFiles.execute(
+            { paths: files.map(path => ({ path })) },
+            { abortSignal: ac.signal }
+        );
+        // Abort before the first await inside execute resolves.
+        ac.abort();
+        const result = await promise;
+
+        // At most the file that was already in flight should come back; the
+        // remaining files must not be read.
+        expect(result.length).toBeLessThanOrEqual(1);
+    });
 });

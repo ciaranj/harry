@@ -121,6 +121,16 @@ describe('getFileTree', () => {
         expect(result.success).toBe(true);
     });
 
+    it('should return failure when the signal is already aborted', async () => {
+        const ac = new AbortController();
+        ac.abort();
+
+        const result = await getFileTree.execute({ path: testDir }, { abortSignal: ac.signal });
+
+        expect(result.success).toBe(false);
+        expect(result.tree).toBe('');
+    });
+
     // --- renderCallText tests ---
 
     it('renderCallText should show "Reading directory tree" with default depth', () => {

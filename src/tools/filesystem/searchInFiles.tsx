@@ -8,7 +8,7 @@ import { DEFAULT_IGNORE_PATTERNS } from './shared.js';
  * Run grep via spawn (no shell), returning { stdout, stderr, code }.
  * Arguments are passed as an array, so no shell interpretation occurs.
  */
-const runGrep = (args: string[]): Promise<{ stdout: string; stderr: string; code: number | null }> =>
+const runGrep = (args: string[], signal?: AbortSignal): Promise<{ stdout: string; stderr: string; code: number | null }> =>
   new Promise((resolve, reject) => {
     const child = spawn('grep', args);
     const stdoutParts: string[] = [];
@@ -17,7 +17,16 @@ const runGrep = (args: string[]): Promise<{ stdout: string; stderr: string; code
     child.stdout.on('data', (d: Buffer) => stdoutParts.push(d.toString()));
     child.stderr.on('data', (d: Buffer) => stderrParts.push(d.toString()));
 
+    // Cooperative abort: kill the grep child when the caller cancels.
+    const onAbort = () => child.kill();
+    if (signal?.aborted) {
+      child.kill();
+    } else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
+
     child.on('close', (code: number | null) => {
+      signal?.removeEventListener('abort', onAbort);
       resolve({ stdout: stdoutParts.join(''), stderr: stderrParts.join(''), code });
     });
 
@@ -116,7 +125,10 @@ export const searchInFiles: Tool<SearchInFilesArgs, SearchInFilesResult> = {
     required: ["pattern"]
   } as const,
   permissionTargets: ({ path: p }: SearchInFilesArgs) => (p ? [p] : []),
-  execute: async ({ pattern, path: searchPath = '.', literal = false, ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: SearchInFilesArgs, _ctx?: ToolCallContext): Promise<SearchInFilesResult> => {
+  execute: async ({ pattern, path: searchPath = '.', literal = false, ignore_patterns = [...DEFAULT_IGNORE_PATTERNS] }: SearchInFilesArgs, ctx?: ToolCallContext): Promise<SearchInFilesResult> => {
+    if (ctx?.abortSignal?.aborted) {
+      return { success: false, matches: [], truncated: false };
+    }
     try {
       const excludeArgs = ignore_patterns.flatMap(dir => ['--exclude-dir', dir]);
 
@@ -135,7 +147,7 @@ export const searchInFiles: Tool<SearchInFilesArgs, SearchInFilesResult> = {
         searchPath,
       ];
 
-      const { stdout, stderr, code } = await runGrep(args);
+      const { stdout, stderr, code } = await runGrep(args, ctx?.abortSignal);
 
       // Surface stderr warnings (e.g., permission denied, broken symlinks)
       // so the LLM knows when files/dirs were skipped.

@@ -53,7 +53,7 @@ export const readFiles: Tool<ReadFilesArgs, FileReadResult[]> = {
     required: ["paths"]
   } as const,
   permissionTargets: ({ paths }: ReadFilesArgs) => paths.map((p) => p.path),
-  execute: async ({ paths }: ReadFilesArgs, _ctx?: ToolCallContext): Promise<FileReadResult[]> => {
+  execute: async ({ paths }: ReadFilesArgs, ctx?: ToolCallContext): Promise<FileReadResult[]> => {
     if (paths.length === 0) return [];
 
     const results: FileReadResult[] = [];
@@ -63,6 +63,9 @@ export const readFiles: Tool<ReadFilesArgs, FileReadResult[]> = {
     let limitReached = false;
 
     for (const entry of paths) {
+      // Stop promptly on abort so a cancelled multi-file read doesn't keep
+      // issuing file reads the caller no longer wants.
+      if (ctx?.abortSignal?.aborted) break;
       // Canonicalize the path so symlinks are resolved and we can validate
       // the file lives inside the working directory.
       const { canonical, withinBounds } = resolveCanonicalPath(entry.path);
